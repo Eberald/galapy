@@ -355,3 +355,7 @@ def test_QH_threshold_is_the_lyman_limit():
     import inspect
     for f in (spc.cloudy_sed_QH, spc.cloudy_sed_QH_reference):
         assert inspect.signature(f).parameters['lyman_A'].default == CONST.LyLimit
+
+
+# =============== PDR: TRUNCATED SED ===============
+# TO DO AFTER DONE GEN_INPUT_PDR
