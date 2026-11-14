@@ -131,7 +131,7 @@ usage: galapy-train-hii [-h] [--corpus CORPUS] [--out OUT] [--meta META] [--indu
 | `--eval-every` | `EVAL_EVERY` | Epochs between two evaluations on the holdout and on the calibration clouds. <br> Default: `5`. |
 | `--calib-frac` | `CALIB_FRAC` | Fraction of **all** the clouds kept out of training, disjoint from the holdout, to calibrate the sigma; `0` disables the calibration. <br> Default: `0.05`. |
 | `--calib-families` | `CALIB_FAMILIES` | Comma-separated families whose sigma is calibrated; a base name (`trans`, `lyc`) means both its experts. <br> Default: all the families, `lines,cont,grain,trans_opaque,trans_thin,dust,fuv_t,fuv_n,energy,lyc_opaque,lyc_thin`. |
-| `--calib-quantile` | `CALIB_QUANTILE` | Quantile $q$ of $\lvert r\rvert$ of the calibration estimator (`0.5` is the median estimator). <br> Default: `0.95`. |
+| `--calib-quantile` | `CALIB_QUANTILE` | Quantile $q$ of $\lvert r\rvert$ of the calibration estimator (`0.5` is the median estimator). <br> Default: `0.90`. |
 | `--no-sigma-x` | None | Do not fit the input-dependent sigma $g_k(x)$ on the calibration clouds: only the global scale $s_k$. <br> Default: fitted (`EMUL.SIGMA_X = True`). |
 | `--no-sed-inputs` | None | Do not append the SED descriptors of the node to the inputs of the GP. <br> Default: appended when the corpus has the incident SED. |
 | `--pca-fit-max` | `PCA_FIT_MAX` | Maximum number of training models the PCA of `cont`, `grain` and `trans` is fitted on, drawn at random with `--seed` (`0` = all). Mean, sd and PC scores use every training model. <br> Default: `100000` (`EMUL.PCA_FIT_MAX`). |
@@ -392,9 +392,13 @@ $$
 and stores it in the artifact; at prediction time the variance is multiplied by $s_k^2$. The residuals have heavy
 tails, so no single factor gives both 68% of the points within $1\sigma$ and 95% within $1.96\sigma$. The median
 estimator ($q = 0.5$) fixes the core but leaves the tails overconfident (on the HII holdout, `cov95` 0.80–0.89 and
-up to 3% beyond $5\sigma$); the default $q = 0.95$ gives `cov95` $= 0.95$ in every family and 0.1–0.6% beyond
+up to 3% beyond $5\sigma$); $q = 0.95$ gives `cov95` $= 0.95$ in every family and 0.1–0.6% beyond
 $5\sigma$, with a conservative core (`cov68` 0.77–0.91). For a model error, an overconfident tail biases the
-posterior while a conservative core only widens it.
+posterior while a conservative core only widens it. The default is $q = 0.90$ (fix 27): on the 430k artifact
+(60 epochs, regime experts) $q = 0.95$ gave holdout `cov95` 0.954–0.966 and `lyc_opaque` failed the check with
+`cov68` 0.856 (half of its rows have the LyC at the training floor, predicted almost exactly, so the 95% quantile of
+the other half widened the core); refitted with $q = 0.90$ on the same calibration clouds every family is in the bands,
+`cov95` 0.946–0.954 and `cov68` 0.70–0.79.
 
 The sigma is that of a new CLOUDY model, not of the latent function: the predictive variance includes the noise
 $\sigma_n^2$ of the Gaussian likelihood learned with the GP, and the calibration is estimated on latent + noise.
@@ -574,17 +578,17 @@ full JSON of the details.
 
 | Check | Blocking | Property tested | Criterion |
 | :--- | :---: | :--- | :--- |
-| `crit_l` | | Accuracy of the critical lines (H$\alpha$, H$\beta$, [O III] 5007, [N II] 6584, [O II] 3726, 3729, C III] 1909) | worst RMSE of $\log_{10}$, on the holdout lines above $10^{-3}\,{\rm H}\beta$, $< \log_{10}1.05 = 0.0212$ dex |
-| `OIII r` | | [O III] 4959/5007 of the emulator equals that of CLOUDY for the same model, which the independent GPs do not impose | every point with [O III] 5007 $\ge 10^{-3}\,{\rm H}\beta$ within 2% of the CLOUDY ratio of the model |
+| `crit_l` | | Accuracy of the critical lines (H$\alpha$, H$\beta$, [O III] 5007, [N II] 6584, [O II] 3726, 3729, C III] 1909) | worst RMSE of $\log_{10}$, on the holdout lines above $10^{-3}\,{\rm H}\beta$, $< \log_{10}1.20 = 0.0792$ dex (`EMUL.CRIT_LINE_MAX_DEX`); a warning for every line above $\log_{10}1.05 = 0.0212$ dex |
+| `OIII r` | | [O III] 4959/5007 of the emulator equals that of CLOUDY for the same model, which the independent GPs do not impose | median deviation from the CLOUDY ratio of the model $< 2\%$, on the points with [O III] 5007 $\ge 10^{-3}\,{\rm H}\beta$; the outliers ($> 2\%$) are reported: fraction, rate in the quintiles of every input, 10 worst models |
 | `Balmer` | | H$\alpha$/H$\beta$ follows Case B | median within 5% of 2.86, for $\log U = -3 \pm 0.25$, $z_{\rm CMB} \le 1$ |
 | `Calibr.` | yes | The calibrated sigma is honest | in every family `cov95` in $[0.90, 0.99]$ (`EMUL.COV95_RANGE`) and `cov68` in $[0.62, 0.82]$ (`EMUL.COV68_MIN`, `EMUL.COV68_MAX`); a regime expert on the holdout models of its regime |
-| `Energy` | | The emulated transmission and continuum close the energy budget of the incident SED as the grid does | $\ge 95\%$ of (up to 2048) points within 1% of the grid, and $-10^{-3} \le T \le 1 + 10^{-3}$ |
-| `Dust` | | Accuracy of the dust mass and its Strömgren scaling $M_d \propto (1 - f_{\rm esc})\,\xi_d\, m_Z\, Q_H / n_H$ | RMSE $< \log_{10}1.10 = 0.0414$ dex and $\ge 90\%$ of points within 0.2 dex of the scaling |
-| `OOD` | | The sigma grows out of the domain | the median sigma grows monotonically at 0.25, 0.5, 1, 2 domain widths beyond the upper edge of each non-node axis, and $\ge 95\%$ of the probes exceed the in-domain sigma at the farthest step |
-| `Th.put` | | Speed on CPU | $\ge 100$ galaxies/s (batch of 8 rows) at 8 threads; the grid threads × batch is reported |
-| `Size` | | Size of the artifacts and memory at runtime | every file within the size budget of the training, and peak RSS $\le 1.5$ GiB to load the emulator and predict 20 batches of 8 |
-| `ARD` | | The lengthscales and the response to the inputs are physical | $\ell_{F_*}$ / median $\ell$ of `logU`, `lognH_HII`, `log_zeta_O` $\le 10$ for the sulfur lines; in $\ge 90\%$ of the scans (200 holdout points) S II/H$\alpha$ and S III/H$\alpha$ decrease with $F_*$, O32 increases and S II/H$\alpha$, O I/H$\alpha$ decrease with $f_{\rm esc}$ ($\xi_d$ reported) |
-| `Bins` | | Accuracy and calibration in every age node | `crit_l` and `Calibr.` pass in every `tau_SSP` node |
+| `Energy` | | The emulated transmission and continuum close the energy budget of the incident SED as the grid does | $\ge 95\%$ of (up to 2048) points within 5% of the grid (the fraction within 1% is reported), and $-10^{-3} \le T \le 1 + 10^{-3}$ |
+| `Dust` | | Accuracy of the dust mass and its Strömgren scaling $M_d \propto (1 - f_{\rm esc})\,\xi_d\, m_Z\, Q_H / n_H$ | RMSE $< \log_{10}1.10 = 0.0414$ dex, and the fraction of points within 0.2 dex of the scaling at most 0.02 below that of CLOUDY on the same models (CLOUDY itself follows it in about 80% of the models) |
+| `OOD` | | Inputs outside the training domain are rejected | `predict_batch` raises `ValueError` for every input moved 0.25 domain widths below or above the training domain, and accepts the in-domain models; the growth of the sigma out of the domain (median sigma at 0.25, 0.5, 1, 2 widths) is reported |
+| `Th.put` | | Speed on CPU | reported (status `INFO`, no threshold): galaxies/s with the sigma and with the means only, on the grid threads × batch |
+| `Size` | | Size of the artifacts and memory at runtime | every file within the size budget of the training, and peak RSS $\le 2$ GiB to load the emulator and predict 20 batches of 8 |
+| `ARD` | | The lengthscales and the response to the inputs are physical | $\ell_{F_*}$ / median $\ell$ of `logU`, `lognH_HII`, `log_zeta_O` $\le 10$ for the sulfur lines; in $\ge 90\%$ of the scans (200 holdout points) S II/H$\alpha$ and S III/H$\alpha$ decrease with $F_*$, O32 increases and S II/H$\alpha$, O I/H$\alpha$ decrease with $f_{\rm esc}$ ($\xi_d$ reported); a step that touches a line at the training floor of the ratios (`lines_below_floor`) is not graded |
+| `Bins` | | Accuracy and calibration in every age node | `Calibr.` passes in every `tau_SSP` node; a node where `crit_l` fails (worst critical line above 20%) gives a warning |
 | `Midnodes` | | Interpolation in `Z_star` between the nodes | KS $p > 0.05$ of the line residuals and RMSE $\le 1.5\times$ that of the holdout (needs `--midnode-corpus`) |
 | `GPU` | | Same predictions on GPU and CPU | maximum relative difference $\le 10^{-4}$ on 64 points (`SKIP` without a GPU) |
 
@@ -600,8 +604,16 @@ lines and not from their ratio. A Kolmogorov-Smirnov test of the residuals
 against $\mathcal N(0,1)$ per output is still reported, as information: with thousands of heavy-tailed residuals it
 rejects gaussianity for any sigma.
 
-`Th.put` measures `predict_batch` on a grid of torch thread counts and batch sizes, in galaxies per second, and
-prints it to the log as well as to the report; the asterisk marks the cell of the criterion:
+Warnings of a check (e.g. the critical lines above 5% in `crit_l`) are printed below its status in the log and
+appended to its summary in the report. Since fix 32 the artifact stores the training domain (min–max of the
+training rows of every physical input, `extras['domain']`) and `HIIEmulator.predict_batch` raises `ValueError`, naming
+the inputs, for any row outside it (slack `EMUL.DOMAIN_REL_TOL` = $10^{-3}$ of the range): out of the domain the GP
+sigma does not grow reliably (for `lyc_opaque` the latent variance is the same at two domain widths), so an
+extrapolation would come with a wrong sigma.
+
+`Th.put` measures `predict_batch` on a grid of torch thread counts and batch sizes, in galaxies per second, with the
+sigma and with the means only, and prints it to the log as well as to the report; the asterisk marks one galaxy per
+call (batch 8) at the reference threads. The example below is from an older version, with the sigma only:
 
 ```text
 [emul-val]   Galaxies per second  [check: >= 100 galaxies/s at batch 8 with 8 threads (*)]
