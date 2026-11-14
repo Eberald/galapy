@@ -30,9 +30,9 @@ from galapy.spectroscopy.utils.validate_emulator import (holdout_split, encode_t
                             build_frozen_set, calibration_scale, coverage_scores,
                             per_output_scores, latent_predict, fit_sigma_x, sigma_x_factor)
 #====== FIX
-# fix 37: hybrid emulator (network ensemble for the mean, SVGP on the residuals)
-from galapy.spectroscopy.hybrid import (fit_family_networks, nn_settings, nn_select_outputs, explained_per_output,
-                                        hybrid_scores, rms)
+# fix 37: neural emulator (network ensemble for the mean, SVGP on the residuals)
+from galapy.spectroscopy.neural import (fit_family_networks, nn_settings, nn_select_outputs, explained_per_output,
+                                        neural_scores, rms)
 #======= END FIX
 
 trap = getattr(np, 'trapezoid', None) or np.trapz
@@ -1027,9 +1027,9 @@ def main():
                     'every epoch; if it already holds checkpoints of the same training, the training resumes from '
                     'them (a family already finished is not trained again). Removed at the end of a complete run')
     #====== FIX
-    # fix 37: hybrid emulator
-    ap.add_argument('--no-hybrid', action='store_true', help='train the SVGP alone, without the network ensemble '
-                    'for the mean (default: hybrid, EMUL.HYBRID)')
+    # fix 37: neural emulator
+    ap.add_argument('--no-neural', action='store_true', help='train the SVGP alone, without the network ensemble '
+                    'for the mean (default: neural, EMUL.NEURAL)')
     ap.add_argument('--nn-folds', type=int, default=EMUL.NN_FOLDS, help='networks per family = folds of clouds of '
                     'the out-of-fold residuals (default: %(default)s)')
     ap.add_argument('--nn-width', type=int, default=EMUL.NN_WIDTH, help='units per hidden layer (default: %(default)s)')
@@ -1043,7 +1043,7 @@ def main():
     args=ap.parse_args()
     #====== FIX
     # fix 37
-    args.hybrid = EMUL.HYBRID and not args.no_hybrid
+    args.neural = EMUL.NEURAL and not args.no_neural
     #======= END FIX
 
 
@@ -1238,19 +1238,19 @@ def main():
         # calibration clouds encoded before the training, to choose the best checkpoint on them
         Yz_cal = encode_targets(prep, Y[fam][cal], log_scale=log_scale[cal] if lr_kw else None) if cal.any() else None
         #====== FIX
-        # fix 37: hybrid family. K networks predict the mean (out-of-fold on the training rows, early stopping on the
+        # fix 37: neural family. K networks predict the mean (out-of-fold on the training rows, early stopping on the
         # calibration clouds); the GP below is trained, checked and calibrated on the residuals, so every score of
-        # train_family, of the PC removal and of the sigma calibration is the one of the hybrid (rmse_z, coverage);
-        # the original targets are kept for the gate set and for the explained variance of the hybrid.
+        # train_family, of the PC removal and of the sigma calibration is the one of the neural (rmse_z, coverage);
+        # the original targets are kept for the gate set and for the explained variance of the neural.
         # With --checkpoint-dir the ensemble is saved, so a resumed job trains its GP on the same residuals
         nn, Yz_orig, Yz_te_orig, Yz_cal_orig = None, Yz, Yz_te, Yz_cal
-        if args.hybrid:
+        if args.neural:
             nn, Yz, Yz_te, Yz_cal = fit_family_networks(
                 Xz[tr], Yz, np.array([k.split('_')[2] for k in np.asarray(meta['keys'])[tr]]), Xz[te], Yz_te,
                 Xz[cal], Yz_cal, settings=nn_settings(args), device=device, seed=args.seed,
                 ckpt=os.path.join(args.checkpoint_dir, f'{fam}_nn.pt') if args.checkpoint_dir else None)
             c = nn['config']
-            tqdm.write(f"[hii-train] hybrid {fam}: {c['folds']} networks {c['depth']}x{c['width']}, {c['epochs']} epochs"
+            tqdm.write(f"[hii-train] neural {fam}: {c['folds']} networks {c['depth']}x{c['width']}, {c['epochs']} epochs"
                        + (" (resumed)" if c.get('resumed') else "") + f" | rmse_z out-of-fold {rms(Yz):.4f}, holdout "
                        f"{rms(Yz_te):.4f} (constant predictor {rms(Yz_te_orig):.4f}) | the GP learns the residuals")
         #======= END FIX
@@ -1274,7 +1274,7 @@ def main():
         if prep['pca'] is not None:
             if Yz_cal is not None:
                 #====== FIX
-                # fix 37: a hybrid PC is kept if the hybrid (networks + GP) predicts it better than its mean,
+                # fix 37: a neural PC is kept if the neural (networks + GP) predicts it better than its mean,
                 # judged against the original targets: the explained variance of the residual alone would remove
                 # every PC the networks already predict
                 # was: _, expl_cal = per_output_scores(m, Xz[cal], Yz_cal, device)
@@ -1353,15 +1353,15 @@ def main():
         models[fam] = {'model': {k: v.cpu() for k, v in m.state_dict().items()},
                        'likelihood': {k: v.cpu() for k, v in lik.state_dict().items()}}
         #====== FIX
-        # fix 37: the networks travel with the GP of the family; holdout scores of the networks and of the hybrid
+        # fix 37: the networks travel with the GP of the family; holdout scores of the networks and of the neural
         if nn is not None:
             models[fam]['nn'] = {'states': nn['states'], 'config': nn['config']}
             mu_t, _ = latent_predict(m, Xz[te], device, likelihood=lik)
-            extras[f'{fam}_hybrid'] = hybrid_scores(nn, Yz, Yz_te, mu_t, Yz_te_orig)
-            h = extras[f'{fam}_hybrid']
-            tqdm.write(f"[hii-train] hybrid {fam}: holdout rmse_z networks {h['rmse_z_te_networks']:.4f} -> hybrid "
-                       f"{h['rmse_z_te_hybrid']:.4f}, explained {h['explained_te_networks']:.4f} -> "
-                       f"{h['explained_te_hybrid']:.4f} (equal weight per output)")
+            extras[f'{fam}_neural'] = neural_scores(nn, Yz, Yz_te, mu_t, Yz_te_orig)
+            h = extras[f'{fam}_neural']
+            tqdm.write(f"[hii-train] neural {fam}: holdout rmse_z networks {h['rmse_z_te_networks']:.4f} -> neural "
+                       f"{h['rmse_z_te_neural']:.4f}, explained {h['explained_te_networks']:.4f} -> "
+                       f"{h['explained_te_neural']:.4f} (equal weight per output)")
         #======= END FIX
         extras[f'{fam}_prep'] = prep
         extras[f'{fam}_elbo_history'] = hist
@@ -1480,9 +1480,9 @@ def main():
                 'families': {k: (extras[f'{k}_prep']['pca']['n_components']
                                  if extras[f'{k}_prep']['pca'] else int(Y[regime_of(k)[0]].shape[1])) for k, _, _ in FAM},
                 'regimes': extras.get('regimes'),
-                # fix 37: hybrid families and their holdout scores
-                'hybrid': ({'per_family': {k: extras[f'{k}_hybrid'] for k, _, _ in FAM if f'{k}_hybrid' in extras}}
-                           if args.hybrid else None),
+                # fix 37: neural families and their holdout scores
+                'neural': ({'per_family': {k: extras[f'{k}_neural'] for k, _, _ in FAM if f'{k}_neural' in extras}}
+                           if args.neural else None),
                 'epochs_per_family': epochs_of,
                 'final_elbo': {k: extras[f'{k}_elbo_history'][-1] for k, _, _ in FAM},
                 }, indent = 2, default = str))

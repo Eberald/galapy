@@ -1,5 +1,5 @@
 """
-Hybrid emulator (fix 37): a small ensemble of neural networks predicts the mean of a family, the SVGP of the family
+Neural networks + SVGP (fix 37): a small ensemble of neural networks predicts the mean of a family, the SVGP of the family
 learns what the networks leave and gives the sigma.
 
     y_k(x) = R_k(x) + f_k(x),     R = mean of the K networks,     f_k ~ SVGP trained on y_k - R_k(x)
@@ -133,7 +133,7 @@ def train_nn_ensemble(Xz, Yz, groups, folds=None, width=None, depth=None, epochs
     n_groups = len(np.unique(np.asarray(groups)))
     k = int(min(folds or EMUL.NN_FOLDS, n_groups))
     if k < 2:
-        raise ValueError(f"[hybrid] at least 2 clouds are needed for out-of-fold residuals, got {n_groups}")
+        raise ValueError(f"[neural] at least 2 clouds are needed for out-of-fold residuals, got {n_groups}")
     cfg['folds'] = k
     fold = cloud_folds(groups, k, seed)
     X = torch.as_tensor(np.asarray(Xz), dtype=torch.float32, device=device)
@@ -275,9 +275,9 @@ def explained_per_output(res, ref):
     return 1.0 - np.mean(np.square(res), axis=0) / np.where(v > 1e-12, v, np.nan)
 
 
-def hybrid_scores(nn, res_tr, res_te, mu_te, Yz_te):
+def neural_scores(nn, res_tr, res_te, mu_te, Yz_te):
     """
-    Holdout scores of a hybrid family after the training of its GP (manifest, hybrid.per_family).
+    Holdout scores of a neural family after the training of its GP (manifest, neural.per_family).
 
     Parameters:
     nn (dict): the ensemble; res_tr, res_te: residual targets of the training (out-of-fold) and holdout rows;
@@ -287,5 +287,5 @@ def hybrid_scores(nn, res_tr, res_te, mu_te, Yz_te):
                     if np.isfinite(explained_per_output(r, Yz_te)).any() else float('nan'))
     return {'config': {k: v for k, v in nn['config'].items() if k != 'calib_mse'},
             'rmse_z_te_constant': rms(Yz_te), 'rmse_z_te_networks': rms(res_te),
-            'rmse_z_te_hybrid': rms(res_te - mu_te), 'rmse_z_train_out_of_fold': rms(res_tr),
-            'explained_te_networks': ex(res_te), 'explained_te_hybrid': ex(res_te - mu_te)}
+            'rmse_z_te_neural': rms(res_te - mu_te), 'rmse_z_train_out_of_fold': rms(res_tr),
+            'explained_te_networks': ex(res_te), 'explained_te_neural': ex(res_te - mu_te)}

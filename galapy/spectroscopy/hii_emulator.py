@@ -9,8 +9,8 @@ import galapy.internal.emulators as EMUL
 
 from galapy.spectroscopy.svgp import (BatchedSVGPS, load_artifacts, predictive_cache, fast_predict, decode)
 #====== FIX
-# fix 37: network ensemble of the hybrid families
-from galapy.spectroscopy.hybrid import nn_cache, nn_predict
+# fix 37: network ensemble of the neural families
+from galapy.spectroscopy.neural import nn_cache, nn_predict
 #======= END FIX
 
 
@@ -598,8 +598,8 @@ class HIIEmulator:
         self.domain = None
         #======= END FIX
         #====== FIX
-        # fix 37: settings of the network ensemble of every hybrid family (empty for an SVGP-only artifact)
-        self.hybrid = {}
+        # fix 37: settings of the network ensemble of every neural family (empty for an SVGP-only artifact)
+        self.neural = {}
         #======= END FIX
 
     # weight of the opaque expert for each row (None without experts) and experts not needed by the batch
@@ -688,10 +688,10 @@ class HIIEmulator:
             self.cache[name] = {k: (v.to(self.device) if torch.is_tensor(v) else v)
                                 for k, v in predictive_cache(gp, lik).items()}
             #====== FIX
-            # fix 37: hybrid family: the K networks, stacked; fast_predict adds their mean to the GP mean
+            # fix 37: neural family: the K networks, stacked; fast_predict adds their mean to the GP mean
             if 'nn' in fam[name]:
                 self.cache[name]['nn'] = nn_cache(fam[name]['nn'], self.device)
-                self.hybrid[name] = dict(fam[name]['nn']['config'])
+                self.neural[name] = dict(fam[name]['nn']['config'])
             #======= END FIX
             self.prep[name] = ex[f'{name}_prep']
             # squared PCA components for the propagation of the variance, once (not at every call)
@@ -762,12 +762,12 @@ class HIIEmulator:
     #======= END FIX
 
     #====== FIX
-    # fix 37: the two uncertainties of the hybrid in the GP space, for the acquisition of the active learning
+    # fix 37: the two uncertainties of the neural in the GP space, for the acquisition of the active learning
     def latent_uncertainty(self, theta_batch):
         """
         Uncertainty of every family in the GP space (standardized targets / whitened PCA scores), per row and output:
         the calibrated variance of the GP (what predict_batch propagates) and the variance across the networks of a
-        hybrid family (0 for an SVGP-only family). Inputs outside the training domain are rejected.
+        neural family (0 for an SVGP-only family). Inputs outside the training domain are rejected.
 
         Parameters:
         theta_batch (array-like): (N, 9) physical inputs.

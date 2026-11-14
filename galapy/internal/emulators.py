@@ -170,14 +170,14 @@ PC_MIN_EXPLAINED = 0.0
 LR_MIN_FACTOR = 0.05
 
 #====== FIX
-# fix 37: HYBRID EMULATOR. Every family is y(x) = R(x) + f(x): R = mean of NN_FOLDS neural networks (MLP, NN_DEPTH
+# fix 37: NEURAL NETWORKS + SVGP. Every family is y(x) = R(x) + f(x): R = mean of NN_FOLDS neural networks (MLP, NN_DEPTH
 # hidden layers of NN_WIDTH units, SiLU) trained on the same standardized targets of the GP, network k on the clouds
 # outside fold k, so that every training model has an out-of-fold prediction; f = the SVGP of the family, trained,
 # checked and calibrated on the out-of-fold residuals y - R. The SVGP alone underfits on the 430k corpus (rmse_z on
 # training rows = on the holdout in every family); a 4x256 network alone gives NII 0.015 dex against 0.061 of the
 # SVGP. The GP keeps the calibrated sigma, its growth away from the data and the closed-form updates of the
-# active learning (ADR-006). HYBRID False (or galapy-train-hii --no-hybrid) trains the SVGP alone, as before.
-HYBRID = True
+# active learning (ADR-006). NEURAL False (or galapy-train-hii --no-neural) trains the SVGP alone, as before.
+NEURAL = True
 NN_FOLDS = 5             # networks per family = folds of clouds (out-of-fold residuals)
 NN_WIDTH = 256           # 5 x 4x256 weigh ~4.4 MB per family (5 x 4x512 ~17 MB: the lines file would exceed 100 MiB)
 NN_DEPTH = 4

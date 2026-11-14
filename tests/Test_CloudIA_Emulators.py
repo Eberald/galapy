@@ -119,9 +119,9 @@ def test_predict_standardises_the_input_and_matches_gpytorch(hii_artifact):
         ref = e.line_gp(x)
         mean, var = fast_predict(e.cache['lines'], x)
         #====== FIX
-        # fix 37: a hybrid family adds the mean of its networks to the GP (which predicts the residual)
+        # fix 37: a neural family adds the mean of its networks to the GP (which predicts the residual)
         # was: np.testing.assert_allclose(mean.numpy(), ref.mean.numpy(), rtol=1e-4, atol=1e-6)
-        from galapy.spectroscopy.hybrid import nn_predict
+        from galapy.spectroscopy.neural import nn_predict
         ref_mean = ref.mean + (nn_predict(e.cache['lines']['nn'], x)[0] if 'nn' in e.cache['lines'] else 0.0)
     np.testing.assert_allclose(mean.numpy(), ref_mean.numpy(), rtol=1e-4, atol=1e-5)
     #======= END FIX
@@ -243,10 +243,10 @@ def test_monotone_fraction_does_not_grade_steps_at_the_ratio_floor():
 
 
 #====== FIX
-# fix 37: hybrid emulator (network ensemble for the mean, SVGP on the out-of-fold residuals)
+# fix 37: neural emulator (network ensemble for the mean, SVGP on the out-of-fold residuals)
 @pytest.mark.unit
 def test_network_ensemble_is_out_of_fold_and_stacked_inference_matches():
-    from galapy.spectroscopy.hybrid import (train_nn_ensemble, build_mlp, cloud_folds, nn_cache, nn_predict,
+    from galapy.spectroscopy.neural import (train_nn_ensemble, build_mlp, cloud_folds, nn_cache, nn_predict,
                                             nn_select_outputs)
     rng = np.random.default_rng(0)
     X = rng.uniform(-1, 1, (600, 3)).astype(np.float32)
@@ -279,7 +279,7 @@ def test_network_ensemble_is_out_of_fold_and_stacked_inference_matches():
 
 
 @pytest.mark.unit
-def test_hybrid_artifact_keeps_networks_and_the_gate_set_keeps_the_targets(hii_artifact):
+def test_neural_artifact_keeps_networks_and_the_gate_set_keeps_the_targets(hii_artifact):
     import json
     from galapy.spectroscopy.hii_emulator import HIIEmulator
     from galapy.spectroscopy.svgp import load_artifacts
@@ -289,11 +289,11 @@ def test_hybrid_artifact_keeps_networks_and_the_gate_set_keeps_the_targets(hii_a
     fam, _ex = load_artifacts([f'{stem}_{p}.pt' for p in ('lines', 'cont', 'grain', 'trans', 'scalars')])
     assert all('nn' in f for f in fam.values())
     e = HIIEmulator().load(stem)
-    assert set(e.hybrid) == set(e.cache) and all('nn' in c for c in e.cache.values())
+    assert set(e.neural) == set(e.cache) and all('nn' in c for c in e.cache.values())
     meta = json.loads((stem.parent / 'emu.json').read_text())
-    h = meta['hybrid']['per_family']['lines']
-    assert {'rmse_z_te_networks', 'rmse_z_te_hybrid', 'explained_te_hybrid'} <= set(h)
-    # the frozen gate set holds the targets (the hybrid predicts them), not the residuals of the GP
+    h = meta['neural']['per_family']['lines']
+    assert {'rmse_z_te_networks', 'rmse_z_te_neural', 'explained_te_neural'} <= set(h)
+    # the frozen gate set holds the targets (the neural predicts them), not the residuals of the GP
     hold = json.loads(open(f'{stem}_holdout.json').read())
     X, Y, m = load_corpus(corpus)
     te = np.isin(m['keys'], hold['keys'])
@@ -310,22 +310,22 @@ def test_hybrid_artifact_keeps_networks_and_the_gate_set_keeps_the_targets(hii_a
 
 
 @pytest.mark.unit
-def test_no_hybrid_trains_the_svgp_alone(tmp_path):
+def test_no_neural_trains_the_svgp_alone(tmp_path):
     import json
     from galapy.spectroscopy.utils.hii import train_emulator_hii as T
     from galapy.spectroscopy.hii_emulator import HIIEmulator
     corpus = write_hii_corpus(tmp_path / 'c.h5')
     argv = ['train', '--corpus', str(corpus), '--out', str(tmp_path / 'e.pt'), '--meta', str(tmp_path / 'e.json'),
             '--inducing', '8', '--inducing-lines', '8', '--epochs', '1', '--batch', '48', '--device', 'cpu',
-            '--no-hybrid']
+            '--no-neural']
     old, sys.argv = sys.argv, argv
     try:
         T.main()
     finally:
         sys.argv = old
     e = HIIEmulator().load(tmp_path / 'e')
-    assert e.hybrid == {} and not any('nn' in c for c in e.cache.values())
-    assert json.loads((tmp_path / 'e.json').read_text())['hybrid'] is None
+    assert e.neural == {} and not any('nn' in c for c in e.cache.values())
+    assert json.loads((tmp_path / 'e.json').read_text())['neural'] is None
     theta = np.array([[-2.0, 2.0, -0.5, 1.0, 0.4, 0.3, 0.5, np.log10(t), np.log10(0.004)] for t in TAUS])
     assert e.predict_batch(theta)['lines_emergent'][0].shape == (8, 4)
 #======= END FIX
