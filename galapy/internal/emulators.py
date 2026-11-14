@@ -136,7 +136,14 @@ MEDIAN_ABS_STD_NORMAL = 0.6744897501960817
 # calibration clouds; on the holdout every family must then hold 93-97% of the points within 1.96 sigma
 # (cov95) and at least 60% within 1 sigma (cov68: a core that is not overconfident). With heavy-tailed
 # residuals a calibrated cov95 implies a conservative cov68 (below consts sets the bands actually used).
-CALIB_QUANTILE = 0.95
+#====== FIX
+# fix 27: q = 0.90. On the 430k artifact (60 ep) q = 0.95 gave holdout cov95 0.954-0.966 and lyc_opaque cov68 0.856
+# (> COV68_MAX): half of its rows have the LyC at the training floor, predicted almost exactly, and the 95% quantile
+# of the other half widened every sigma. Refit with q = 0.90 on the same calibration clouds: all 11 families in the
+# bands, cov95 0.946-0.954, cov68 0.70-0.79 (lyc_opaque 0.790 / 0.946)
+# was: CALIB_QUANTILE = 0.95
+CALIB_QUANTILE = 0.90
+#======= END FIX
 COV95_RANGE = (0.90, 0.99)
 COV68_MIN = 0.62
 COV68_MAX = 0.82
@@ -146,7 +153,7 @@ COV68_MAX = 0.82
 # for every model, while the errors of the emulator depend strongly on the inputs.
 # A constant sigma over x-dependent errors gives apparent heavy tails.
 # g_k(x) is a quadratic polynomial of the standardized GP inputs, fitted on the calibration clouds; the global
-# s_k is then computed on the corrected residuals (95% quantile).
+# s_k is then computed on the corrected residuals (quantile CALIB_QUANTILE, fix 27).
 SIGMA_X = True                  # fit g_k(x) in the training (False: only the global s_k)
 SIGMA_X_RIDGE = 1.0             # ridge penalty of the least squares fit of g_k (the intercept is not penalized)
 SIGMA_X_R2_FLOOR = 1e-8         # floor of r^2 before the log: an exact hit (r = 0) must not give log(0) = -inf
@@ -165,6 +172,16 @@ LR_MIN_FACTOR = 0.05
 #================================ VALIDATION ================================
 FRAC_5PCT_DEX = math.log10(1.05)        # "5% in log-space": RMSE of log10(pred/true)
 FRAC_10PCT_DEX = math.log10(1.10)
+#====== FIX
+# fix 34: crit_l passes below 20% (RMSE of log10) and warns for every critical line above 5% (FRAC_5PCT_DEX).
+# 430k artifact (M 512, 60 epochs): H-alpha, H-beta 0.006 dex, metal lines 0.045-0.064 dex
+CRIT_LINE_MAX_DEX = math.log10(1.20)
+CRIT_LINE_WARN_DEX = FRAC_5PCT_DEX
+# fix 32: inputs of predict_batch outside the training domain (min-max of the training rows, saved in the artifact)
+# are rejected; DOMAIN_REL_TOL * (max - min) of slack per input, so the edges of the design (e.g. logU = -4 when the
+# training rows reach -3.99988) are accepted
+DOMAIN_REL_TOL = 1e-3
+#======= END FIX
 # some critical lines (species, wavelength as printed by CLOUDY)
 CRITICAL_HII = {'H_alpha': ('H 1', 6562.8), 'H_beta': ('H 1', 4861.3),
                 'OIII_5007': ('O 3', 5006.8), 'NII_6584': ('N 2', 6583.5),

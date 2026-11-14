@@ -1004,8 +1004,8 @@ def main():
     ap.add_argument('--calib-families', default=','.join(EMUL.CALIB_FAMS_HII), help='comma-separated families whose '
                     'sigma is calibrated (default: %(default)s)')
     ap.add_argument('--calib-quantile', type=float, default=EMUL.CALIB_QUANTILE, help='quantile q of |r| used for the '
-                    'scale, s_k = quantile_q(|r|) / Phi^-1((1+q)/2): 0.95 calibrates the tails (cov95), 0.5 is '
-                    'the median estimator (cov68) (default: %(default)g)')
+                    'scale, s_k = quantile_q(|r|) / Phi^-1((1+q)/2): 0.90 gives cov95 ~0.95 with heavy tails, '
+                    '0.5 is the median estimator (cov68) (default: %(default)g)')
     ap.add_argument('--no-sigma-x', action='store_true', help='do not fit the input-dependent sigma g_k(x) '
                     '(quadratic in the inputs) on the calibration clouds; only the global scale s_k')
     ap.add_argument('--no-sed-inputs', action='store_true', help='do not append the SED descriptors of the node '
@@ -1101,6 +1101,13 @@ def main():
     extras['predictive_noise'] = True
     # map T_FUV -> FUV tilt of the PDR field. fitted on corpus, it travels with the T_FUV GP
     extras['tilt_from_tfuv'] = tilt_map_from_corpus(meta['wave_grid'], Y['trans'], Y['fuv_t'])
+    #====== FIX
+    # fix 32: training domain of the physical inputs (min-max of the training rows): HIIEmulator.predict_batch
+    # rejects the inputs outside it
+    n_in = len(EMUL.INPUT_KEYS_HII)
+    extras['domain'] = {'keys': list(EMUL.INPUT_KEYS_HII), 'lo': X[tr, :n_in].min(0).tolist(),
+                        'hi': X[tr, :n_in].max(0).tolist()}
+    #======= END FIX
 
     # families of emulators (name, PCA, offset)
     # an expert exists when the targets of its base family do
