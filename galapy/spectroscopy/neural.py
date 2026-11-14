@@ -287,5 +287,5 @@ def neural_scores(nn, res_tr, res_te, mu_te, Yz_te):
                     if np.isfinite(explained_per_output(r, Yz_te)).any() else float('nan'))
     return {'config': {k: v for k, v in nn['config'].items() if k != 'calib_mse'},
             'rmse_z_te_constant': rms(Yz_te), 'rmse_z_te_networks': rms(res_te),
-            'rmse_z_te_neural': rms(res_te - mu_te), 'rmse_z_train_out_of_fold': rms(res_tr),
-            'explained_te_networks': ex(res_te), 'explained_te_neural': ex(res_te - mu_te)}
+            'rmse_z_te_networks_gp': rms(res_te - mu_te), 'rmse_z_train_out_of_fold': rms(res_tr),
+            'explained_te_networks': ex(res_te), 'explained_te_networks_gp': ex(res_te - mu_te)}

@@ -292,7 +292,7 @@ def test_neural_artifact_keeps_networks_and_the_gate_set_keeps_the_targets(hii_a
     assert set(e.neural) == set(e.cache) and all('nn' in c for c in e.cache.values())
     meta = json.loads((stem.parent / 'emu.json').read_text())
     h = meta['neural']['per_family']['lines']
-    assert {'rmse_z_te_networks', 'rmse_z_te_neural', 'explained_te_neural'} <= set(h)
+    assert {'rmse_z_te_networks', 'rmse_z_te_networks_gp', 'explained_te_networks_gp'} <= set(h)
     # the frozen gate set holds the targets (the neural predicts them), not the residuals of the GP
     hold = json.loads(open(f'{stem}_holdout.json').read())
     X, Y, m = load_corpus(corpus)

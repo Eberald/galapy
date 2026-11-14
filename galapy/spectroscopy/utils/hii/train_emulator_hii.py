@@ -1359,9 +1359,9 @@ def main():
             mu_t, _ = latent_predict(m, Xz[te], device, likelihood=lik)
             extras[f'{fam}_neural'] = neural_scores(nn, Yz, Yz_te, mu_t, Yz_te_orig)
             h = extras[f'{fam}_neural']
-            tqdm.write(f"[hii-train] neural {fam}: holdout rmse_z networks {h['rmse_z_te_networks']:.4f} -> neural "
-                       f"{h['rmse_z_te_neural']:.4f}, explained {h['explained_te_networks']:.4f} -> "
-                       f"{h['explained_te_neural']:.4f} (equal weight per output)")
+            tqdm.write(f"[hii-train] neural {fam}: holdout rmse_z networks {h['rmse_z_te_networks']:.4f} -> networks + GP "
+                       f"{h['rmse_z_te_networks_gp']:.4f}, explained {h['explained_te_networks']:.4f} -> "
+                       f"{h['explained_te_networks_gp']:.4f} (equal weight per output)")
         #======= END FIX
         extras[f'{fam}_prep'] = prep
         extras[f'{fam}_elbo_history'] = hist
