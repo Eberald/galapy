@@ -8,6 +8,10 @@ import gpytorch
 import galapy.internal.emulators as EMUL
 
 from galapy.spectroscopy.svgp import (BatchedSVGPS, load_artifacts, predictive_cache, fast_predict, decode)
+#====== FIX
+# fix 37: network ensemble of the hybrid families
+from galapy.spectroscopy.hybrid import nn_cache, nn_predict
+#======= END FIX
 
 
 
@@ -593,6 +597,10 @@ class HIIEmulator:
         # fix 32: training domain of the physical inputs {'keys', 'lo', 'hi'}, None for artifacts without it
         self.domain = None
         #======= END FIX
+        #====== FIX
+        # fix 37: settings of the network ensemble of every hybrid family (empty for an SVGP-only artifact)
+        self.hybrid = {}
+        #======= END FIX
 
     # weight of the opaque expert for each row (None without experts) and experts not needed by the batch
     def regime_w(self, theta_batch):
@@ -679,6 +687,12 @@ class HIIEmulator:
             # cache the predictions of the emulator
             self.cache[name] = {k: (v.to(self.device) if torch.is_tensor(v) else v)
                                 for k, v in predictive_cache(gp, lik).items()}
+            #====== FIX
+            # fix 37: hybrid family: the K networks, stacked; fast_predict adds their mean to the GP mean
+            if 'nn' in fam[name]:
+                self.cache[name]['nn'] = nn_cache(fam[name]['nn'], self.device)
+                self.hybrid[name] = dict(fam[name]['nn']['config'])
+            #======= END FIX
             self.prep[name] = ex[f'{name}_prep']
             # squared PCA components for the propagation of the variance, once (not at every call)
             if self.prep[name]['pca'] is not None:
@@ -745,6 +759,32 @@ class HIIEmulator:
                              for r, c in list(zip(rows, cols))[:5])
             raise ValueError(f"[hii-emulator] {int(bad.any(1).sum())} of {len(x)} rows outside the training domain: "
                              f"{what}{' ...' if len(rows) > 5 else ''}")
+    #======= END FIX
+
+    #====== FIX
+    # fix 37: the two uncertainties of the hybrid in the GP space, for the acquisition of the active learning
+    def latent_uncertainty(self, theta_batch):
+        """
+        Uncertainty of every family in the GP space (standardized targets / whitened PCA scores), per row and output:
+        the calibrated variance of the GP (what predict_batch propagates) and the variance across the networks of a
+        hybrid family (0 for an SVGP-only family). Inputs outside the training domain are rejected.
+
+        Parameters:
+        theta_batch (array-like): (N, 9) physical inputs.
+
+        Returns:
+        dict: family -> (var_gp (N, d), var_networks (N, d)) as numpy arrays.
+        """
+        self.check_domain(theta_batch)
+        x = self.standardize(theta_batch)
+        out = {}
+        with torch.no_grad():
+            for name, c in self.cache.items():
+                v_gp = fast_predict(c, x)[1].T.cpu().numpy()
+                v_nn = (nn_predict(c['nn'], x, with_var=True)[1].T.cpu().numpy() if 'nn' in c
+                        else np.zeros_like(v_gp))
+                out[name] = (v_gp, v_nn)
+        return out
     #======= END FIX
 
     def standardize(self, theta_batch):

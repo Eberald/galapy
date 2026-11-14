@@ -118,7 +118,13 @@ def test_predict_standardises_the_input_and_matches_gpytorch(hii_artifact):
     with torch.no_grad(), gpytorch.settings.fast_pred_var(False):
         ref = e.line_gp(x)
         mean, var = fast_predict(e.cache['lines'], x)
-    np.testing.assert_allclose(mean.numpy(), ref.mean.numpy(), rtol=1e-4, atol=1e-6)
+        #====== FIX
+        # fix 37: a hybrid family adds the mean of its networks to the GP (which predicts the residual)
+        # was: np.testing.assert_allclose(mean.numpy(), ref.mean.numpy(), rtol=1e-4, atol=1e-6)
+        from galapy.spectroscopy.hybrid import nn_predict
+        ref_mean = ref.mean + (nn_predict(e.cache['lines']['nn'], x)[0] if 'nn' in e.cache['lines'] else 0.0)
+    np.testing.assert_allclose(mean.numpy(), ref_mean.numpy(), rtol=1e-4, atol=1e-5)
+    #======= END FIX
     # fast_predict returns the variance of y = latent + likelihood noise, times the calibration scale s_k^2
     c = e.cache['lines']
     ref_var = ref.variance + (c['noise'][:, None] if 'noise' in c else 0.0)
@@ -233,6 +239,95 @@ def test_monotone_fraction_does_not_grade_steps_at_the_ratio_floor():
     assert _monotone_fraction(ratio, err, -1) == 0.5
     flagged = np.array([[False] * 4, [False, False, True, False]])               # the rise touches a floor point
     assert _monotone_fraction(ratio, err, -1, flagged) == 1.0
+#======= END FIX
+
+
+#====== FIX
+# fix 37: hybrid emulator (network ensemble for the mean, SVGP on the out-of-fold residuals)
+@pytest.mark.unit
+def test_network_ensemble_is_out_of_fold_and_stacked_inference_matches():
+    from galapy.spectroscopy.hybrid import (train_nn_ensemble, build_mlp, cloud_folds, nn_cache, nn_predict,
+                                            nn_select_outputs)
+    rng = np.random.default_rng(0)
+    X = rng.uniform(-1, 1, (600, 3)).astype(np.float32)
+    Y = np.column_stack([np.sin(2 * X[:, 0]) + X[:, 1] ** 2, X[:, 2] * X[:, 0]]).astype(np.float32)
+    groups = np.repeat(np.arange(60), 10)
+    Xv = rng.uniform(-1, 1, (100, 3)).astype(np.float32)
+    Yv = np.column_stack([np.sin(2 * Xv[:, 0]) + Xv[:, 1] ** 2, Xv[:, 2] * Xv[:, 0]]).astype(np.float32)
+    nn = train_nn_ensemble(X, Y, groups, folds=3, width=16, depth=2, epochs=40, lr=1e-2, batch=64, seed=0,
+                           select=(Xv, Yv))
+    assert len(nn['states']) == 3 and nn['oof'].shape == Y.shape and nn['config']['folds'] == 3
+    fold = cloud_folds(groups, 3, 0)
+    assert all(len(set(fold[groups == g])) == 1 for g in range(60))            # a cloud in one fold
+    nets = []
+    for s in nn['states']:
+        net = build_mlp(3, 2, 16, 2)
+        net.load_state_dict(s)
+        nets.append(net.eval())
+    with torch.no_grad():
+        for j, net in enumerate(nets):                                         # out-of-fold = the network without it
+            np.testing.assert_allclose(nn['oof'][fold == j], net(torch.as_tensor(X[fold == j])).numpy(), rtol=1e-5,
+                                       atol=1e-6)
+        P = torch.stack([net(torch.as_tensor(Xv)) for net in nets])            # (K, n, d)
+        mean, var = nn_predict(nn_cache(nn), torch.as_tensor(Xv), with_var=True)
+    np.testing.assert_allclose(mean.numpy(), P.mean(0).T.numpy(), rtol=1e-5, atol=1e-6)
+    np.testing.assert_allclose(var.numpy(), P.var(0, unbiased=False).T.numpy(), rtol=1e-4, atol=1e-7)
+    assert np.sqrt(np.mean((mean.numpy().T - Yv) ** 2)) < 0.5 * Yv.std()       # the networks learned something
+    one = nn_select_outputs(nn, [1])
+    np.testing.assert_allclose(nn_predict(nn_cache(one), torch.as_tensor(Xv))[0].numpy(), mean.numpy()[1:],
+                               rtol=1e-5, atol=1e-6)
+
+
+@pytest.mark.unit
+def test_hybrid_artifact_keeps_networks_and_the_gate_set_keeps_the_targets(hii_artifact):
+    import json
+    from galapy.spectroscopy.hii_emulator import HIIEmulator
+    from galapy.spectroscopy.svgp import load_artifacts
+    from galapy.spectroscopy.utils.hii.train_emulator_hii import load_corpus
+    from galapy.spectroscopy.utils.validate_emulator import encode_targets
+    stem, corpus = hii_artifact
+    fam, _ex = load_artifacts([f'{stem}_{p}.pt' for p in ('lines', 'cont', 'grain', 'trans', 'scalars')])
+    assert all('nn' in f for f in fam.values())
+    e = HIIEmulator().load(stem)
+    assert set(e.hybrid) == set(e.cache) and all('nn' in c for c in e.cache.values())
+    meta = json.loads((stem.parent / 'emu.json').read_text())
+    h = meta['hybrid']['per_family']['lines']
+    assert {'rmse_z_te_networks', 'rmse_z_te_hybrid', 'explained_te_hybrid'} <= set(h)
+    # the frozen gate set holds the targets (the hybrid predicts them), not the residuals of the GP
+    hold = json.loads(open(f'{stem}_holdout.json').read())
+    X, Y, m = load_corpus(corpus)
+    te = np.isin(m['keys'], hold['keys'])
+    z = np.load(f'{stem}_gate_set_frozen.npz')
+    k = list(z['families']).index('lines')
+    start = int(np.sum(z['widths'][:k]))
+    lines_z = encode_targets(e.prep['lines'], Y['lines'][te], e.log_scale('lines', X[te]))[z['idx_primary']]
+    np.testing.assert_allclose(z['Y_gp'][:, start:start + lines_z.shape[1]], lines_z, rtol=1e-5, atol=1e-5)
+    # the two uncertainties for the active learning
+    theta = np.array([[-2.0, 2.0, -0.5, 1.0, 0.4, 0.3, 0.5, np.log10(t), np.log10(0.004)] for t in TAUS])
+    u = e.latent_uncertainty(theta)
+    v_gp, v_nn = u['lines']
+    assert v_gp.shape == v_nn.shape == (8, 4) and np.all(v_gp > 0) and np.all(v_nn >= 0) and np.any(v_nn > 0)
+
+
+@pytest.mark.unit
+def test_no_hybrid_trains_the_svgp_alone(tmp_path):
+    import json
+    from galapy.spectroscopy.utils.hii import train_emulator_hii as T
+    from galapy.spectroscopy.hii_emulator import HIIEmulator
+    corpus = write_hii_corpus(tmp_path / 'c.h5')
+    argv = ['train', '--corpus', str(corpus), '--out', str(tmp_path / 'e.pt'), '--meta', str(tmp_path / 'e.json'),
+            '--inducing', '8', '--inducing-lines', '8', '--epochs', '1', '--batch', '48', '--device', 'cpu',
+            '--no-hybrid']
+    old, sys.argv = sys.argv, argv
+    try:
+        T.main()
+    finally:
+        sys.argv = old
+    e = HIIEmulator().load(tmp_path / 'e')
+    assert e.hybrid == {} and not any('nn' in c for c in e.cache.values())
+    assert json.loads((tmp_path / 'e.json').read_text())['hybrid'] is None
+    theta = np.array([[-2.0, 2.0, -0.5, 1.0, 0.4, 0.3, 0.5, np.log10(t), np.log10(0.004)] for t in TAUS])
+    assert e.predict_batch(theta)['lines_emergent'][0].shape == (8, 4)
 #======= END FIX
 
 

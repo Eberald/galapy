@@ -134,6 +134,11 @@ usage: galapy-train-hii [-h] [--corpus CORPUS] [--out OUT] [--meta META] [--indu
 | `--calib-quantile` | `CALIB_QUANTILE` | Quantile $q$ of $\lvert r\rvert$ of the calibration estimator (`0.5` is the median estimator). <br> Default: `0.90`. |
 | `--no-sigma-x` | None | Do not fit the input-dependent sigma $g_k(x)$ on the calibration clouds: only the global scale $s_k$. <br> Default: fitted (`EMUL.SIGMA_X = True`). |
 | `--no-sed-inputs` | None | Do not append the SED descriptors of the node to the inputs of the GP. <br> Default: appended when the corpus has the incident SED. |
+| `--no-hybrid` | None | Train the SVGP alone, without the network ensemble for the mean (section *6-bis*). <br> Default: hybrid (`EMUL.HYBRID = True`). |
+| `--nn-folds` | `NN_FOLDS` | Networks per family = folds of clouds of the out-of-fold residuals. <br> Default: `5`. |
+| `--nn-width` / `--nn-depth` | `NN_WIDTH` / `NN_DEPTH` | Units per hidden layer and hidden layers of every network. <br> Default: `256` / `4`. |
+| `--nn-epochs` | `NN_EPOCHS` | Epochs of every network (one-cycle schedule); the weights kept are those of the best epoch on the calibration clouds. <br> Default: `150`. |
+| `--nn-lr` / `--nn-batch` | `NN_LR` / `NN_BATCH` | Peak learning rate and batch size of the networks. <br> Default: `2e-3` / `1024`. |
 | `--pca-fit-max` | `PCA_FIT_MAX` | Maximum number of training models the PCA of `cont`, `grain` and `trans` is fitted on, drawn at random with `--seed` (`0` = all). Mean, sd and PC scores use every training model. <br> Default: `100000` (`EMUL.PCA_FIT_MAX`). |
 | `--no-memory-check` | None | Train even if the estimated peak memory exceeds 85% of the memory available to the job (see *Memory* below). |
 | `--device` | `{auto,cpu,cuda}` | Device of the training; `auto` takes the GPU when available. <br> Default: `auto`. |
@@ -378,6 +383,41 @@ in the PCA families, the components that the GP does not predict better than the
 components the PCA left out, becomes a residual variance per wavelength that the decoding adds to the sigma. In the
 training on 430k models (without experts) this removed 13 of the 44 components of the transmission, the noisy last
 ones, and none of the continua.
+
+### 6-bis. The hybrid: networks for the mean, SVGP on the residuals
+
+Measured on the 430k corpus (60 epochs, $M = 512$), the SVGP alone **underfits**: in every family its rmse on the
+training rows equals the one on the holdout (ratio 0.86–1.12), so more data do not help it (50k → 430k models moved
+the lines by 4%) and more inducing points help little (−13% per doubling of $M$, at ×4 memory and sigma cost). A
+small multilayer perceptron trained on the same targets is 3–5 times more accurate (holdout [N II] 6584: 0.061 → 0.012
+dex). Since fix 37 every family is therefore **hybrid** (`EMUL.HYBRID`):
+
+$$
+y_k(x) = R_k(x) + f_k(x), \qquad R = \frac1K\sum_{j=1}^{K} \mathrm{NN}_j(x), \qquad f_k \sim \text{SVGP on } y_k - R_k(x),
+$$
+
+in the same space of the GP targets (standardized log targets, line ratios, whitened PCA scores), so preprocessing,
+decoding, experts, constraints and validation are unchanged: `svgp.fast_predict` adds the mean of the networks to the
+mean of the GP. The training of a family (module `galapy.spectroscopy.hybrid`):
+
+1. the training clouds are dealt in $K$ folds (`--nn-folds`, all the models of a cloud in the same fold);
+2. network $j$ (`--nn-depth` hidden layers of `--nn-width` units, SiLU, AdamW with a one-cycle learning rate) is
+   trained on the clouds outside fold $j$, with early stopping on the calibration clouds;
+3. every training model gets the prediction of the network that has not seen it (**out-of-fold**): on its own rows a
+   network errs about half as much as on new models, and a GP trained on in-sample residuals would give a sigma that
+   is too small;
+4. the SVGP is trained, checked, pruned of its useless PCs and calibrated on the out-of-fold residuals: every score of
+   the log (`rmse_z`, coverage, $s_k$, $\sigma(x)$) is the one of the hybrid. A PC is kept if the hybrid predicts it
+   better than its mean against the original targets; the `explained` of the holdout history is the one of the
+   residual, the explained variance of the hybrid is in the manifest (`hybrid.per_family`);
+5. the $K$ networks travel in the artifact (`families[<fam>]['nn']`, ~4.4 MB per family at 5 × 4×256); their mean is
+   the prediction, their spread an uncertainty of the networks (`HIIEmulator.latent_uncertainty`, the acquisition of
+   the active learning together with the calibrated variance of the GP).
+
+The sigma of a hybrid family is the calibrated sigma of its GP, which models the residual and grows away from the
+data; the closed-form updates of the active learning (conjugate posterior of the inducing variables) apply unchanged
+to that GP. With `--checkpoint-dir` the ensemble of every family is saved (`<fam>_nn.pt`), so a resumed job trains
+the GP on the same residuals.
 
 ### 7. Calibration of the sigma
 

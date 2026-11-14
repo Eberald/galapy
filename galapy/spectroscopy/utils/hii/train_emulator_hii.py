@@ -29,6 +29,11 @@ from galapy.spectroscopy.utils.validate_emulator import (holdout_split, encode_t
                             holdout_scores, write_holdout, log_targets,
                             build_frozen_set, calibration_scale, coverage_scores,
                             per_output_scores, latent_predict, fit_sigma_x, sigma_x_factor)
+#====== FIX
+# fix 37: hybrid emulator (network ensemble for the mean, SVGP on the residuals)
+from galapy.spectroscopy.hybrid import (fit_family_networks, nn_settings, nn_select_outputs, explained_per_output,
+                                        hybrid_scores, rms)
+#======= END FIX
 
 trap = getattr(np, 'trapezoid', None) or np.trapz
 
@@ -1021,7 +1026,25 @@ def main():
     ap.add_argument('--checkpoint-dir', default=None, help='directory of the per-family checkpoints, written at '
                     'every epoch; if it already holds checkpoints of the same training, the training resumes from '
                     'them (a family already finished is not trained again). Removed at the end of a complete run')
+    #====== FIX
+    # fix 37: hybrid emulator
+    ap.add_argument('--no-hybrid', action='store_true', help='train the SVGP alone, without the network ensemble '
+                    'for the mean (default: hybrid, EMUL.HYBRID)')
+    ap.add_argument('--nn-folds', type=int, default=EMUL.NN_FOLDS, help='networks per family = folds of clouds of '
+                    'the out-of-fold residuals (default: %(default)s)')
+    ap.add_argument('--nn-width', type=int, default=EMUL.NN_WIDTH, help='units per hidden layer (default: %(default)s)')
+    ap.add_argument('--nn-depth', type=int, default=EMUL.NN_DEPTH, help='hidden layers (default: %(default)s)')
+    ap.add_argument('--nn-epochs', type=int, default=EMUL.NN_EPOCHS, help='epochs of every network; the weights '
+                    'kept are those of the best epoch on the calibration clouds (default: %(default)s)')
+    ap.add_argument('--nn-lr', type=float, default=EMUL.NN_LR, help='peak learning rate of the one-cycle schedule '
+                    '(default: %(default)g)')
+    ap.add_argument('--nn-batch', type=int, default=EMUL.NN_BATCH, help='batch size of the networks (default: %(default)s)')
+    #======= END FIX
     args=ap.parse_args()
+    #====== FIX
+    # fix 37
+    args.hybrid = EMUL.HYBRID and not args.no_hybrid
+    #======= END FIX
 
 
     pathlib.Path(args.out).parent.mkdir(parents=True, exist_ok=True)
@@ -1214,6 +1237,23 @@ def main():
 
         # calibration clouds encoded before the training, to choose the best checkpoint on them
         Yz_cal = encode_targets(prep, Y[fam][cal], log_scale=log_scale[cal] if lr_kw else None) if cal.any() else None
+        #====== FIX
+        # fix 37: hybrid family. K networks predict the mean (out-of-fold on the training rows, early stopping on the
+        # calibration clouds); the GP below is trained, checked and calibrated on the residuals, so every score of
+        # train_family, of the PC removal and of the sigma calibration is the one of the hybrid (rmse_z, coverage);
+        # the original targets are kept for the gate set and for the explained variance of the hybrid.
+        # With --checkpoint-dir the ensemble is saved, so a resumed job trains its GP on the same residuals
+        nn, Yz_orig, Yz_te_orig, Yz_cal_orig = None, Yz, Yz_te, Yz_cal
+        if args.hybrid:
+            nn, Yz, Yz_te, Yz_cal = fit_family_networks(
+                Xz[tr], Yz, np.array([k.split('_')[2] for k in np.asarray(meta['keys'])[tr]]), Xz[te], Yz_te,
+                Xz[cal], Yz_cal, settings=nn_settings(args), device=device, seed=args.seed,
+                ckpt=os.path.join(args.checkpoint_dir, f'{fam}_nn.pt') if args.checkpoint_dir else None)
+            c = nn['config']
+            tqdm.write(f"[hii-train] hybrid {fam}: {c['folds']} networks {c['depth']}x{c['width']}, {c['epochs']} epochs"
+                       + (" (resumed)" if c.get('resumed') else "") + f" | rmse_z out-of-fold {rms(Yz):.4f}, holdout "
+                       f"{rms(Yz_te):.4f} (constant predictor {rms(Yz_te_orig):.4f}) | the GP learns the residuals")
+        #======= END FIX
         # epochs and evaluation period of the family (scaled for the experts)
         m, lik, hist, ep_t, te_hist, best_epoch = train_family(Xz[tr], Yz, M_fam, epochs_of[fam], args.batch_size, args.lr,
                                                    device, args.seed, test=(Xz[te], Yz_te), eval_every=eval_of[fam],
@@ -1233,12 +1273,28 @@ def main():
         # variance per wavelength that decode adds to the sigma
         if prep['pca'] is not None:
             if Yz_cal is not None:
-                _, expl_cal = per_output_scores(m, Xz[cal], Yz_cal, device)
+                #====== FIX
+                # fix 37: a hybrid PC is kept if the hybrid (networks + GP) predicts it better than its mean,
+                # judged against the original targets: the explained variance of the residual alone would remove
+                # every PC the networks already predict
+                # was: _, expl_cal = per_output_scores(m, Xz[cal], Yz_cal, device)
+                if nn is not None:
+                    mu_c, _ = latent_predict(m, Xz[cal], device, likelihood=lik)
+                    expl_cal = np.nan_to_num(explained_per_output(Yz_cal - mu_c, Yz_cal_orig), nan=-np.inf)
+                else:
+                    _, expl_cal = per_output_scores(m, Xz[cal], Yz_cal, device)
+                #======= END FIX
                 keep = np.flatnonzero(expl_cal > EMUL.PC_MIN_EXPLAINED)
                 if 0 < len(keep) < len(expl_cal):
                     m, lik = select_outputs(m, lik, keep)
                     prep = drop_pcs(prep, keep)
                     Yz, Yz_te, Yz_cal = Yz[:, keep], Yz_te[:, keep], Yz_cal[:, keep]
+                    #====== FIX
+                    # fix 37: the same outputs of the networks and of the original targets
+                    if nn is not None:
+                        nn = nn_select_outputs(nn, keep)
+                        Yz_orig, Yz_te_orig, Yz_cal_orig = Yz_orig[:, keep], Yz_te_orig[:, keep], Yz_cal_orig[:, keep]
+                    #======= END FIX
                     tqdm.write(f"[hii-train] {fam}: removed {len(expl_cal) - len(keep)} of {len(expl_cal)} PCs "
                                f"(explained <= {EMUL.PC_MIN_EXPLAINED:g} on the calibration clouds): "
                                f"{prep['pca']['dropped_pcs']}")
@@ -1296,6 +1352,17 @@ def main():
         # dictionary of state on CPU
         models[fam] = {'model': {k: v.cpu() for k, v in m.state_dict().items()},
                        'likelihood': {k: v.cpu() for k, v in lik.state_dict().items()}}
+        #====== FIX
+        # fix 37: the networks travel with the GP of the family; holdout scores of the networks and of the hybrid
+        if nn is not None:
+            models[fam]['nn'] = {'states': nn['states'], 'config': nn['config']}
+            mu_t, _ = latent_predict(m, Xz[te], device, likelihood=lik)
+            extras[f'{fam}_hybrid'] = hybrid_scores(nn, Yz, Yz_te, mu_t, Yz_te_orig)
+            h = extras[f'{fam}_hybrid']
+            tqdm.write(f"[hii-train] hybrid {fam}: holdout rmse_z networks {h['rmse_z_te_networks']:.4f} -> hybrid "
+                       f"{h['rmse_z_te_hybrid']:.4f}, explained {h['explained_te_networks']:.4f} -> "
+                       f"{h['explained_te_hybrid']:.4f} (equal weight per output)")
+        #======= END FIX
         extras[f'{fam}_prep'] = prep
         extras[f'{fam}_elbo_history'] = hist
         extras[f'{fam}_holdout_history'] = te_hist
@@ -1303,7 +1370,7 @@ def main():
         Yz_by_fam[fam] = Yz
         # the frozen gate set has one row per holdout model, an expert covers only its regime
         if regime_of(fam)[1] is None:
-            Yz_te_by_fam[fam] = Yz_te
+            Yz_te_by_fam[fam] = Yz_te_orig      # fix 37: the targets, not the residuals (was: Yz_te)
         else:
             del Y[fam]
     pbar.close()
@@ -1413,6 +1480,9 @@ def main():
                 'families': {k: (extras[f'{k}_prep']['pca']['n_components']
                                  if extras[f'{k}_prep']['pca'] else int(Y[regime_of(k)[0]].shape[1])) for k, _, _ in FAM},
                 'regimes': extras.get('regimes'),
+                # fix 37: hybrid families and their holdout scores
+                'hybrid': ({'per_family': {k: extras[f'{k}_hybrid'] for k, _, _ in FAM if f'{k}_hybrid' in extras}}
+                           if args.hybrid else None),
                 'epochs_per_family': epochs_of,
                 'final_elbo': {k: extras[f'{k}_elbo_history'][-1] for k, _, _ in FAM},
                 }, indent = 2, default = str))
@@ -1422,6 +1492,7 @@ def main():
     if args.checkpoint_dir:
         for fam, _, _ in FAM:
             pathlib.Path(args.checkpoint_dir, f'{fam}.pt').unlink(missing_ok=True)
+            pathlib.Path(args.checkpoint_dir, f'{fam}_nn.pt').unlink(missing_ok=True)     # fix 37
         print(f"[hii-train] checkpoints removed from {args.checkpoint_dir}")
 
 if __name__ == '__main__':
