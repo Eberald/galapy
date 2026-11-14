@@ -113,8 +113,8 @@ usage: galapy-train-hii [-h] [--corpus CORPUS] [--out OUT] [--meta META] [--indu
 | `--corpus` | `CORPUS` | Merged HII corpus. <br> Default: `data/products/hii_grid.h5`. |
 | `--out` | `OUT` | Stem of the artifacts: writes `<stem>_{lines,cont,grain,scalars}.pt`, the transmission (`<stem>_trans.pt`, or `<stem>_trans_opaque.pt` and `<stem>_trans_thin.pt` with the experts), `<stem>_lyc.pt` with the experts, and the companion files. <br> Default: `data/emulators/hii.pt`. |
 | `--meta` | `META` | JSON manifest of the training. <br> Default: `data/emulators/hii_meta.json`. |
-| `--inducing` | `INDUCING` | Inducing points of the PCA families. <br> Default: `512`. |
-| `--inducing-lines` | `INDUCING_LINES` | Inducing points of the lines and of the scalars. <br> Default: `512` (was 256: on 45k models and 60 epochs, 512 lowered the median line error from 0.092 to 0.081 dex, at +5% prediction time with the means only and +25% with the sigma). |
+| `--inducing` | `INDUCING` | Inducing points of the PCA families. <br> Default: `256` with the networks (`EMUL.NN_GP_INDUCING`, the GP models only their residual), `512` with `--no-neural`. |
+| `--inducing-lines` | `INDUCING_LINES` | Inducing points of the lines and of the scalars. <br> Default: `256` with the networks (`EMUL.NN_GP_INDUCING`), `512` with `--no-neural` (for the SVGP alone, on 45k models and 60 epochs, 512 lowered the median line error from 0.092 to 0.081 dex, at +5% prediction time with the means only and +25% with the sigma). |
 | `--var-target` | `VAR_TARGET` | Variance the PCA components must explain. <br> Default: `0.9999`. |
 | `--max-pca-components` | `MAX_PCA_COMPONENTS` | Total PCA components, shared among the PCA families. <br> Default: `100`. |
 | `--rel-floor` | `[FAM=]VALUE ...` | Floor before the $\log_{10}$, relative to the peak of each model; `FAM=VALUE` sets one family, a bare `VALUE` all of them, `0` disables it. The transmission ignores it: it is emulated as $\log_{10}\tau$, with $\tau$ clipped (`EMUL.TRANS_TAU_RANGE`). <br> Default: `lines=0 cont=1e-10 grain=1e-10 trans=1e-05` (`lines=1e-10` with `--line-targets absolute`). |
@@ -418,6 +418,24 @@ The sigma of a neural family is the calibrated sigma of its GP, which models the
 data; the closed-form updates of the active learning (conjugate posterior of the inducing variables) apply unchanged
 to that GP. With `--checkpoint-dir` the ensemble of every family is saved (`<fam>_nn.pt`), so a resumed job trains
 the GP on the same residuals.
+
+**Fewer inducing points for the GP of the residuals** (fix 38). With the networks the GP models only their residual
+(in the integration test its mean moved the holdout rmse_z of the lines from 0.0963 to 0.0961): its job is the sigma,
+and by default it has $M = 256$ inducing points (`EMUL.NN_GP_INDUCING`) instead of 512. The sigma costs $O(M^2)$ per
+output and the training $O(M^3 + BM^2)$ per step, so the GP trains ~5 times faster (~11 h instead of ~53 h on the
+430k corpus). Prediction speed (`predict_batch`, laptop, 8 threads; the production artifact with the GP cut to $M$
+and random networks of the right size, a timing only):
+
+| galaxies per second | 1 galaxy per call, sigma | means only | 8 galaxies per call, sigma | means only |
+|---|---|---|---|---|
+| SVGP alone, $M = 512$ | 59 | 229 | 134 | 248 |
+| networks + GP, $M = 512$ | 49 | 121 | 123 | 210 |
+| networks + GP, $M = 256$ (default) | 76 | 127 | 173 | 261 |
+| networks + GP, $M = 128$ | 92 | 133 | 194 | 276 |
+
+With the means only the networks dominate the cost (their ~40 MB of weights do not fit in the CPU cache at one
+galaxy per call). `--inducing` / `--inducing-lines` override the default; the calibration of the sigma (check
+`Calibr.`) decides whether 128 is enough.
 
 ### 7. Calibration of the sigma
 

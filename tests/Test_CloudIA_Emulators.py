@@ -328,6 +328,21 @@ def test_no_neural_trains_the_svgp_alone(tmp_path):
     assert json.loads((tmp_path / 'e.json').read_text())['neural'] is None
     theta = np.array([[-2.0, 2.0, -0.5, 1.0, 0.4, 0.3, 0.5, np.log10(t), np.log10(0.004)] for t in TAUS])
     assert e.predict_batch(theta)['lines_emergent'][0].shape == (8, 4)
+
+#======= END FIX
+
+
+#====== FIX
+# fix 38: fewer inducing points for the GP of the residuals, explicit values kept
+@pytest.mark.unit
+def test_inducing_points_default_to_fewer_with_the_networks():
+    import galapy.internal.emulators as EMUL
+    from galapy.spectroscopy.utils.hii.train_emulator_hii import resolve_inducing
+    assert resolve_inducing(None, None, True) == (EMUL.NN_GP_INDUCING, EMUL.NN_GP_INDUCING)
+    assert resolve_inducing(None, None, False) == (512, 512)
+    assert resolve_inducing(64, None, True) == (64, EMUL.NN_GP_INDUCING)
+    assert resolve_inducing(None, 512, True) == (EMUL.NN_GP_INDUCING, 512)
+    assert EMUL.NN_GP_INDUCING < 512
 #======= END FIX
 
 

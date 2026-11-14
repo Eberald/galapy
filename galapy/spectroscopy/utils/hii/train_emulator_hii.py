@@ -697,6 +697,26 @@ def available_memory():
         vals.append(int(os.environ['SLURM_MEM_PER_NODE']) * 2 ** 20)
     return min(vals) if vals else None
 
+#====== FIX
+# fix 38
+def resolve_inducing(inducing, inducing_lines, neural):
+    """
+    Inducing points of the PCA families and of the lines and scalars: the values given on the command line, else
+    512 for the SVGP alone and EMUL.NN_GP_INDUCING when the networks predict the mean (the GP models only their
+    residual, and its main job is the sigma).
+
+    Parameters:
+    inducing, inducing_lines (int or None): --inducing and --inducing-lines (None = not given).
+    neural (bool): the networks are on.
+
+    Returns:
+    (int, int): M of the PCA families, M of the lines and scalars.
+    """
+    default = EMUL.NN_GP_INDUCING if neural else 512
+    return (inducing or default), (inducing_lines or default)
+#======= END FIX
+
+
 def init_inducing(Xz, n_out, M=512, seed=42):
     """
     Decides the initial position of the M inducing points of the SVGP for a family.
@@ -972,10 +992,14 @@ def main():
                          '(default: data/emulators/hii.pt)')
     ap.add_argument('--meta', default='data/emulators/hii_meta.json',
                     help='JSON manifest of the training (default: data/emulators/hii_meta.json)')
-    ap.add_argument('--inducing', type=int, default=512, help='number of inducing points for the'
-                                                              'families using PCA (default: 512)')
-    ap.add_argument('--inducing-lines', type=int, default=512, help='number of inducing points'
-                                                            'for the lines family and scalars (no PCA) (default: 512)')
+    #====== FIX
+    # fix 38: default None = 512 for the SVGP alone, EMUL.NN_GP_INDUCING with the networks (resolve_inducing)
+    # was: default=512 for both
+    ap.add_argument('--inducing', type=int, default=None, help='number of inducing points for the '
+                    'families using PCA (default: 512, or EMUL.NN_GP_INDUCING with the networks)')
+    ap.add_argument('--inducing-lines', type=int, default=None, help='number of inducing points '
+                    'for the lines family and scalars (no PCA) (default: 512, or EMUL.NN_GP_INDUCING with the networks)')
+    #======= END FIX
     ap.add_argument('--var-target', type=float, default=0.9999, help='target variance explained'
                                                                     ' by PCA components (default: 0.9999)')
     ap.add_argument('--max-pca-components', type=int, default=100, help="maximum number of "
@@ -1044,6 +1068,10 @@ def main():
     #====== FIX
     # fix 37
     args.neural = EMUL.NEURAL and not args.no_neural
+    #======= END FIX
+    #====== FIX
+    # fix 38: inducing points of the GP, fewer when it models the residual of the networks
+    args.inducing, args.inducing_lines = resolve_inducing(args.inducing, args.inducing_lines, args.neural)
     #======= END FIX
 
 

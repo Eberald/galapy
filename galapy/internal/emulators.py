@@ -186,6 +186,14 @@ NN_LR = 2e-3
 NN_BATCH = 1024
 NN_WEIGHT_DECAY = 1e-6
 #======= END FIX
+#====== FIX
+# fix 38: with the networks the GP models only the residual (its mean moved the holdout rmse_z of the lines from
+# 0.0963 to 0.0961 in the integration test): its job is the sigma, and fewer inducing points suffice. M of every family
+# when the networks are on and --inducing / --inducing-lines are not given (512 without the networks, as before).
+# The sigma costs O(M^2) per output and the training O(M^3 + B M^2) per step: 512 -> 256 is ~4x on the sigma and
+# ~4-6x on the GP training
+NN_GP_INDUCING = 256
+#======= END FIX
 
 #================================ VALIDATION ================================
 FRAC_5PCT_DEX = math.log10(1.05)        # "5% in log-space": RMSE of log10(pred/true)
