@@ -182,12 +182,58 @@ def test_validate_emulator_runs_every_hii_check(hii_artifact, tmp_path):
             '--tp-threads', '1', '--tp-batches', '8', '--tp-min-time', '0.05'])   # small throughput grid
     checks = json.loads(rep.read_text())['gates']
     assert {c for c, v in V.CHECKS.items() if v[1] == 'hii'} == set(checks)
-    assert all(v['status'] in ('PASS', 'FAIL', 'SKIP') for v in checks.values()), \
+    #====== FIX
+    # fix 35: Th.put only reports (INFO), with and without sigma
+    # was: assert all(v['status'] in ('PASS', 'FAIL', 'SKIP') for v in checks.values()), \
+    assert all(v['status'] in ('PASS', 'FAIL', 'SKIP', 'INFO') for v in checks.values()), \
         {k: v['detail'] for k, v in checks.items() if v['status'] == 'ERROR'}
+    assert checks['Th.put']['status'] == 'INFO'
+    assert set(checks['Th.put']['detail']['galaxies_per_s_one_galaxy_per_call']) == {'with_sigma', 'means_only'}
+    # fix 32: the out-of-domain probes are rejected by predict_batch
+    assert checks['OOD']['detail']['in_domain_accepted'] and not checks['OOD']['detail']['not_rejected']
+    #======= END FIX
     skipped = ['Midnodes'] + ([] if torch.cuda.is_available() else ['GPU'])   # need --midnode-corpus / a GPU
     for c in skipped:
         assert checks[c]['status'] == 'SKIP' and checks[c]['detail']['reason']
     assert checks['Calibr.']['blocking'] and rep.with_suffix('.md').is_file()
+
+
+#====== FIX
+# fix 32: the artifact stores the training domain and predict_batch rejects inputs outside it
+@pytest.mark.unit
+def test_predict_batch_rejects_inputs_outside_the_training_domain(hii_artifact):
+    import json
+    from galapy.spectroscopy.hii_emulator import HIIEmulator
+    import galapy.internal.emulators as EMUL
+    stem, _corpus = hii_artifact
+    e = HIIEmulator().load(stem)
+    meta = json.loads((stem.parent / 'emu.json').read_text())
+    n = len(EMUL.INPUT_KEYS_HII)
+    assert e.domain['keys'] == list(EMUL.INPUT_KEYS_HII)
+    np.testing.assert_allclose(e.domain['lo'], meta['x_min'][:n])
+    np.testing.assert_allclose(e.domain['hi'], meta['x_max'][:n])
+    theta = np.array([[-2.0, 2.0, -0.5, 1.0, 0.4, 0.3, 0.5, np.log10(t), np.log10(0.004)] for t in TAUS])
+    e.predict_batch(theta)                                                   # in the domain: accepted
+    edge = theta.copy()
+    edge[:, 0] = e.domain['lo'][0] - 0.5 * EMUL.DOMAIN_REL_TOL * (e.domain['hi'][0] - e.domain['lo'][0])
+    e.predict_batch(edge)                                                    # within the slack: accepted
+    for col, v in ((0, e.domain['hi'][0] + 1.0), (5, -0.2), (2, np.nan)):
+        bad = theta.copy()
+        bad[3, col] = v
+        with pytest.raises(ValueError, match='outside the training domain'):
+            e.predict_batch(bad)
+
+
+# fix 28: in the ARD scans a step that touches a line at the ratio floor is not graded
+@pytest.mark.unit
+def test_monotone_fraction_does_not_grade_steps_at_the_ratio_floor():
+    from galapy.spectroscopy.utils.validate_emulator import _monotone_fraction
+    ratio = np.array([[0.0, -1.0, -2.0, -3.0], [0.0, -1.0, -0.5, -2.0]])        # second scan rises once
+    err = np.full_like(ratio, 0.01)
+    assert _monotone_fraction(ratio, err, -1) == 0.5
+    flagged = np.array([[False] * 4, [False, False, True, False]])               # the rise touches a floor point
+    assert _monotone_fraction(ratio, err, -1, flagged) == 1.0
+#======= END FIX
 
 
 @pytest.mark.unit
