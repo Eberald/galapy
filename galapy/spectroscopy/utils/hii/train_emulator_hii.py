@@ -1101,13 +1101,11 @@ def main():
     extras['predictive_noise'] = True
     # map T_FUV -> FUV tilt of the PDR field. fitted on corpus, it travels with the T_FUV GP
     extras['tilt_from_tfuv'] = tilt_map_from_corpus(meta['wave_grid'], Y['trans'], Y['fuv_t'])
-    #====== FIX
-    # fix 32: training domain of the physical inputs (min-max of the training rows): HIIEmulator.predict_batch
+    # training domain of the physical inputs (min-max of the training rows): HIIEmulator.predict_batch
     # rejects the inputs outside it
     n_in = len(EMUL.INPUT_KEYS_HII)
     extras['domain'] = {'keys': list(EMUL.INPUT_KEYS_HII), 'lo': X[tr, :n_in].min(0).tolist(),
                         'hi': X[tr, :n_in].max(0).tolist()}
-    #======= END FIX
 
     # families of emulators (name, PCA, offset)
     # an expert exists when the targets of its base family do

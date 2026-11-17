@@ -589,10 +589,7 @@ class HIIEmulator:
         self.energy_tabs = None         # weights of the energy integrals on the continuum grid (None for artifacts without the incident SED)
         self.energy_gp = None
         self.regimes = None             # regime experts of the artifact {'input', 'ranges', 'blend'}, None without experts
-        #====== FIX
-        # fix 32: training domain of the physical inputs {'keys', 'lo', 'hi'}, None for artifacts without it
-        self.domain = None
-        #======= END FIX
+        self.domain = None              # training domain of the physical inputs {'keys', 'lo', 'hi'}
 
     # weight of the opaque expert for each row (None without experts) and experts not needed by the batch
     def regime_w(self, theta_batch):
@@ -710,20 +707,14 @@ class HIIEmulator:
         self.sed_inputs = bool(ex.get('sed_inputs'))
         self.tilt_from_tfuv = ex.get('tilt_from_tfuv')
         self.energy_tabs = incident_tables(self.qh_nodes, self.wave_grid) if 'energy' in self.cache else None
-        #====== FIX
-        # fix 32: training domain; an artifact without it predicts as before, with a warning
         self.domain = ex.get('domain')
         if self.domain is None:
             print("[hii-emulator] WARNING: artifact without the training domain, the inputs of predict_batch "
                   "are not checked")
         elif list(self.domain['keys']) != self.input_keys[:len(self.domain['keys'])]:
             raise ValueError(f"[hii-emulator] domain keys {self.domain['keys']} do not match the inputs {self.input_keys}")
-        #======= END FIX
         return self
 
-    #====== FIX
-    # fix 32: inputs outside the training domain are rejected (ValueError naming them): the GP sigma does not grow
-    # reliably out of the domain (OOD check of validate_emulator), so an extrapolation would come with a wrong sigma
     def check_domain(self, theta_batch):
         """
         Raises ValueError if any row of theta_batch has a physical input outside the training domain of the artifact
@@ -824,12 +815,10 @@ class HIIEmulator:
                 energy fraction c of the incident energy, with the transmission and the continuum rescaled to them.
 
         Raises:
-        ValueError: if a row is outside the training domain of the artifact (check_domain, fix 32).
+        ValueError: if a row is outside the training domain of the artifact (check_domain).
         """
-        #====== FIX
-        # fix 32: reject inputs outside the training domain
+        # reject inputs outside the training domain
         self.check_domain(theta_batch)
-        #======= END FIX
         x = self.standardize(theta_batch)
         dec = {}
         # weight of the opaque expert; an expert with zero weight on the whole batch is not evaluated

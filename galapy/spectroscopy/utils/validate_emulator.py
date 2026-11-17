@@ -27,10 +27,7 @@ import numpy as np
 import galapy.internal.emulators as EMUL
 
 PASS, FAIL, SKIP, ERROR = 'PASS', 'FAIL', 'SKIP', 'ERROR'
-#====== FIX
-# fix 35: INFO = a check that only reports numbers, without a threshold (Th.put)
 INFO = 'INFO'
-#======= END FIX
 
 
 #========================================== HOLDOUT = defined by training, here readed by validation
@@ -390,7 +387,7 @@ def fit_sigma_x(Xz, r, quantile=None, s_min=1.0, ridge=None, groups=None):
     quantile : quantile q of the global scale (default EMUL.CALIB_QUANTILE).
     s_min : lower clip of s_k (as in calibration_scale).
     ridge : ridge penalty (default EMUL.SIGMA_X_RIDGE).
-    groups : (n,) cloud of each model (fix 20). With at least EMUL.SIGMA_X_CV_FOLDS clouds, steps 4-5 become
+    groups : (n,) cloud of each model. With at least EMUL.SIGMA_X_CV_FOLDS clouds, steps 4-5 become
         _sigma_x_cv: ridge per output chosen by cross-validation over clouds, and the g of step 6 is the
         out-of-fold one. None: fixed ridge, as before.
 
@@ -1181,8 +1178,7 @@ def ood_growth(ctx, n_probe=20, steps=(0.25, 0.5, 1.0, 2.0)):
     return (PASS if ok else FAIL), {'steps': list(steps), 'families': out}
 
 
-#====== FIX
-# fix 32: holdout inputs moved inside the training domain for the checks that only time or measure predict_batch
+# holdout inputs moved inside the training domain for the checks that only time or measure predict_batch
 # (Th.put, Size): predict_batch rejects the inputs outside it, and a holdout model can sit outside the min-max of
 # the training rows
 def _in_domain(emu, X):
@@ -1193,7 +1189,6 @@ def _in_domain(emu, X):
     n = len(dom['lo'])
     X[:, :n] = np.clip(X[:, :n], dom['lo'], dom['hi'])
     return X
-#======= END FIX
 
 
 def _available_cpus():
@@ -1217,7 +1212,8 @@ def _available_cpus():
         return os.cpu_count() or 1
 
 
-def throughput(ctx, threads=None, batches=None, min_time=0.5, min_calls=5, with_sigma=True):   # fix 35: with_sigma
+def throughput(ctx, threads=None, batches=None, min_time=0.5,
+               min_calls=5, with_sigma=True):
     """
     Measures the prediction speed of the emulator on a grid of torch thread counts x batch sizes.
 
@@ -1238,7 +1234,7 @@ def throughput(ctx, threads=None, batches=None, min_time=0.5, min_calls=5, with_
         batches (Optional[Iterable[int]]): rows per call. Default 8, 16, 32, 64, 128.
         min_time (float): minimum seconds of measurement per configuration.
         min_calls (int): minimum calls per configuration.
-        with_sigma (bool): passed to the predict call (False: means only, fix 35).
+        with_sigma (bool): passed to the predict call (False: means only).
 
     Returns:
         dict: 'grid' {threads: {batch: ms_per_call, calls_per_s, rows_per_s, galaxies_per_s}}, 'eval_per_s_8_threads'
@@ -1252,7 +1248,7 @@ def throughput(ctx, threads=None, batches=None, min_time=0.5, min_calls=5, with_
     threads = sorted({t for t in (threads or (1, 2, 4, 8, n_cpu)) if 1 <= t <= n_cpu})
     batches = sorted(set(batches or (8, 16, 32, 64, 128)))
     pool = ctx.X if len(ctx.X) >= max(batches) else np.resize(ctx.X, (max(batches), ctx.X.shape[1]))
-    pool = _in_domain(ctx.emu, pool)                                   # fix 32
+    pool = _in_domain(ctx.emu, pool)
     # one galaxy = one row per tau_SSP node (8 in the HII grid)
     rows_gal = len(getattr(ctx.emu, 'qh_nodes', {}).get('log_tau', ())) or 8
     grid, old = {}, torch.get_num_threads()
@@ -1263,10 +1259,10 @@ def throughput(ctx, threads=None, batches=None, min_time=0.5, min_calls=5, with_
             for b in batches:
                 theta = pool[:b]
                 for _ in range(3):
-                    call(theta, with_sigma=with_sigma)                  # fix 35, was: call(theta)
+                    call(theta, with_sigma=with_sigma)
                 n, t0 = 0, time.perf_counter()
                 while n < min_calls or time.perf_counter() - t0 < min_time:
-                    call(theta, with_sigma=with_sigma)                  # fix 35, was: call(theta)
+                    call(theta, with_sigma=with_sigma)
                     n += 1
                 dt = (time.perf_counter() - t0) / n
                 grid[nt][b] = {'ms_per_call': 1e3 * dt, 'calls_per_s': 1.0 / dt, 'rows_per_s': b / dt,
@@ -1279,10 +1275,6 @@ def throughput(ctx, threads=None, batches=None, min_time=0.5, min_calls=5, with_
             'reference_threads': ref_t, 'cpus_available': n_cpu, 'rows_per_galaxy': rows_gal,
             'best': {'threads': best_t, 'batch': best_b, **grid[best_t][best_b]}}
 
-
-#====== FIX
-# fix 35: no threshold; galaxies per second with the sigma and with the means only, side by side.
-# was: def throughput_tables(res, threshold=100): one grid (with sigma) and the line 'check: >= 100 galaxies/s ...'
 def throughput_tables(res, res_mean=None):
     """
     The throughput grids as (Markdown for the report, aligned text lines for the log): galaxies per second with the
@@ -1317,15 +1309,8 @@ def throughput_tables(res, res_mean=None):
         txt += [f"{t:>8} |" + ''.join(f"{cell(g, t, b, key, fmt):>{w}}" for b in batches) for t in g]
     txt += [b_[0].upper() + b_[1:] for b_ in bests]
     return '\n'.join(md), txt
-#======= END FIX
 
-
-#====== FIX
-# fix 31: RAM budget 1.5 -> 2.0 GiB: the emulator stays loaded in RAM for speed; on the 430k artifact (regime
-# experts, M 512) the peak is 1.5-1.7 GiB while loading, 1.0 GiB once loaded
-# was: def footprint(ctx, budget_rss_gib=1.5):
 def footprint(ctx, budget_rss_gib=2.0):
-#======= END FIX
     """
     Checks the size and memory footprint of the emulator in the context, verifying compliance with the specified
     budgets for file sizes (default 85 MiB) and peak memory usage.
@@ -1340,7 +1325,7 @@ def footprint(ctx, budget_rss_gib=2.0):
              attributes such as `stem` for file naming and `sector` with details like `parts`, `emulator`,
              and `predict`.
         budget_rss_gib (float, optional): The RAM budget in GiB for the peak memory usage during loading
-                                          and predictions. Defaults to 2.0 (fix 31).
+                                          and predictions. Defaults to 2.0 .
 
     Returns:
         tuple: A tuple comprising:
@@ -1356,7 +1341,7 @@ def footprint(ctx, budget_rss_gib=2.0):
     # script to load emulator and predict 20 batches of 8 spectra, print peak memory usage
     # 8 holdout inputs, as in throughput: the mean input is not valid (tau_SSP must sit on a grid node)
     theta = ctx.X[:8] if len(ctx.X) >= 8 else np.repeat(ctx.X[:1], 8, axis=0)
-    theta = _in_domain(ctx.emu, theta)                                 # fix 32
+    theta = _in_domain(ctx.emu, theta)
     code = (f"import resource, numpy as np\nfrom {mod} import {cls}\n"
             f"e = {cls}().load({str(pathlib.Path(stem).resolve())!r})\nx = np.array({theta.tolist()!r})\n"
             f"[e.{ctx.sector['predict']}(x) for _ in range(20)]\n"
@@ -1418,14 +1403,8 @@ def per_node_bin(ctx, line_gate):
         bins[f"{10 ** t:.3g} yr"] = {'n': int(rows.size), 'accuracy': s_acc,
                                      'calibration': s_cal, 'failing_families': d_cal.get('failing_families'),
                                      'worst_line_dex': d_acc.get('worst_dex')}
-        #====== FIX
-        # fix 36: the accuracy of the lines in a bin gives a warning (as crit_l above 5%), only the calibration fails
-        # was: ok &= s_acc != FAIL and s_cal != FAIL
         ok &= s_cal != FAIL
-        #======= END FIX
-    #====== FIX
-    # fix 36: warnings for the bins whose worst critical line is above the crit_l threshold; summary
-    # was: return (PASS if ok else FAIL), {'bins': bins}
+
     warn = [f"{b}: worst critical line {v['worst_line_dex']:.4f} dex > {EMUL.CRIT_LINE_MAX_DEX:.4f} (20%)"
             for b, v in bins.items() if v['accuracy'] == FAIL]
     bad_cal = {b: v['failing_families'] for b, v in bins.items() if v['calibration'] == FAIL}
@@ -1436,7 +1415,6 @@ def per_node_bin(ctx, line_gate):
                     + (f" ({', '.join(f'{b} {f}' for b, f in bad_cal.items())})" if bad_cal else '')
                     + (f"; worst critical line per bin {min(wl):.4f}-{max(wl):.4f} dex" if wl else '')
                     + f", {len(warn)} bins above 20%")}
-    #======= END FIX
 
 def gpu_matches_cpu(ctx, rtol=1e-4):
     """
@@ -1573,11 +1551,7 @@ def _hbeta_graded(ctx, rows):
     hb = ctx.Y['lines'][rows, _line_index(ctx, 'H_beta')]
     return TG['oiii.min_hbeta'] * hb
 
-#====== FIX
-# fix 34: threshold 20% (EMUL.CRIT_LINE_MAX_DEX), a warning for every critical line above 5%
-# was: @check('crit_l', 'hii', title='critical lines: RMSE(log10) on the holdout < 5%')
 @check('crit_l', 'hii', title='critical lines: RMSE(log10) on the holdout < 20% (warning above 5%)')
-#======= END FIX
 def critical_lines(ctx, rows=None):
     if _line_index(ctx, 'H_beta') is None:
         return SKIP, {'reason': 'H-beta not in the master list, no threshold of flux'}
@@ -1595,10 +1569,6 @@ def critical_lines(ctx, rows=None):
         r = rmse_dex(pred[:, j], true[:, j], g)
         out[name] = {'n': int(g.sum()), 'rmse_dex': round(r, 5)}
         worst = max(worst, r) if np.isfinite(r) else worst
-    #====== FIX
-    # fix 34: pass below CRIT_LINE_MAX_DEX (20%), warning for the lines above CRIT_LINE_WARN_DEX (5%)
-    # was: return (PASS if worst < EMUL.FRAC_5PCT_DEX else FAIL), {
-    #          'threshold_dex': round(EMUL.FRAC_5PCT_DEX, 5), 'worst_dex': round(worst, 5), 'lines': out}
     warn = [f"{name} {v['rmse_dex']:.4f} dex > 5% ({EMUL.CRIT_LINE_WARN_DEX:.4f})" for name, v in out.items()
             if isinstance(v, dict) and np.isfinite(v['rmse_dex']) and v['rmse_dex'] >= EMUL.CRIT_LINE_WARN_DEX]
     name_w = max((n for n, v in out.items() if isinstance(v, dict) and np.isfinite(v['rmse_dex'])),
@@ -1608,7 +1578,6 @@ def critical_lines(ctx, rows=None):
         'worst_dex': round(worst, 5), 'lines': out, 'warnings': warn,
         'summary': (f"worst {name_w} {worst:.4f} dex (need < {EMUL.CRIT_LINE_MAX_DEX:.4f}, 20%); "
                     f"{len(warn)} of {len(out)} lines above 5%")}
-    #======= END FIX
 
 
 @check('OIII r', 'hii', title='[O III] 4959/5007 emulated vs CLOUDY (same model)')
@@ -1623,11 +1592,6 @@ def oiii(ctx):
          & (pred[:, j4] > 0) & (pred[:, j5] > 0))
     r_emu, r_cl = pred[g, j4] / pred[g, j5], true[g, j4] / true[g, j5]
     dev = np.abs(r_emu / r_cl - 1.0)
-    #====== FIX
-    # fix 30: the criterion is the typical model (median deviation < tolerance), not the worst one; the outliers
-    # (deviation > tolerance) are reported: their fraction, their rate in the quintiles of every input (where they
-    # are) and the 10 worst models with their inputs
-    # was: return (PASS if dev.max() < TG['oiii.max_rel_dev'] else FAIL), {
     tol = TG['oiii.max_rel_dev']
     out = dev > tol
     Xg, keys_g = ctx.X[g], np.asarray(ctx.keys)[g]
@@ -1647,22 +1611,16 @@ def oiii(ctx):
                 'inputs': {k: round(float(Xg[i, c]), 4) for c, k in enumerate(ctx.emu.input_keys)}}
                for i in np.argsort(dev)[::-1][:10]]
     return (PASS if np.median(dev) < tol else FAIL), {
-    #======= END FIX
         'n': int(g.sum()), 'worst_rel_dev_from_cloudy': round(float(dev.max()), 5),
         'p95_rel_dev_from_cloudy': round(float(np.percentile(dev, 95)), 5),
         'median_rel_dev_from_cloudy': round(float(np.median(dev)), 5), 'tolerance': TG['oiii.max_rel_dev'],
         'cloudy_ratio_median_p1_p99': [round(float(v), 5) for v in np.percentile(r_cl, [50, 1, 99])],
-        #====== FIX
-        # fix 30: outliers and where they are
         'outliers': {'fraction': round(float(out.mean()), 4), 'n': int(out.sum()), 'by_input_quintile': where,
                      'highest_rates': [{'input': k, 'quintile': q + 1, 'rate': r} for r, k, q in top],
                      'worst_models': worst10},
         'summary': (f"emulated / CLOUDY ratio: median {np.median(dev):.2%} (need < {tol:.0%}), p95 "
                     f"{np.percentile(dev, 95):.2%}, worst {dev.max():.2%}; outliers > {tol:.0%}: {out.mean():.1%} of "
                     f"{int(g.sum())}, highest rates at {at}")}
-        # was: 'summary': f"emulated / CLOUDY ratio: median {np.median(dev):.2%}, worst {dev.max():.2%} "
-        #                 f"(need < {TG['oiii.max_rel_dev']:.0%})"}
-        #======= END FIX
 
 @check('Balmer', 'hii', title='balmer decrement emulation')
 def balmer(ctx):
@@ -1688,13 +1646,7 @@ def c_calibration(ctx):
     return calibration(ctx)
 
 @check('Energy', 'hii', title='emulated energy balance against the one from the grid')
-#====== FIX
-# fix 33: tolerance 1% -> 5%. Without the energy rescale (EMUL.ENERGY_RESCALE False, policy C) the closure is that of
-# the emulated continuum, whose accuracy is ~2-3% (energy c p50 0.012 dex on the 430k holdout): 1% was below it.
-# The fraction within 1% is still reported.
-# was: def energy(ctx, n_max=2048, tol=0.01, min_fraction=0.95):
 def energy(ctx, n_max=2048, tol=0.05, min_fraction=0.95):
-#======= END FIX
     import h5py
     from galapy.spectroscopy.utils.validate_grid import T as TG
     rng = np.random.default_rng(ctx.args.seed)
@@ -1721,9 +1673,6 @@ def energy(ctx, n_max=2048, tol=0.05, min_fraction=0.95):
     frac = float(np.mean(dev <= tol))
     t_tol = TG['transparency.tolerance']
     t_ok = bool(T_emu.min() >= -t_tol and T_emu.max() <= 1.0 + t_tol)
-    #====== FIX
-    # fix 33: fraction within the tolerance (5%) decides, the one within 1% is reported
-    # was: 'n': int(rows.size), 'fraction_within_1pct': round(frac, 4),
     return (PASS if frac >= min_fraction and t_ok else FAIL), {
         'n': int(rows.size), 'tolerance': tol, 'fraction_within_tolerance': round(frac, 4),
         'min_fraction': min_fraction, 'fraction_within_1pct': round(float(np.mean(dev <= 0.01)), 4),
@@ -1731,7 +1680,6 @@ def energy(ctx, n_max=2048, tol=0.05, min_fraction=0.95):
         'T_min': float(T_emu.min()), 'T_max': float(T_emu.max()), 'T_tolerance': t_tol,
         'summary': (f"within {tol:.0%}: {frac:.3f} (need {min_fraction}); within 1%: {np.mean(dev <= 0.01):.3f}; "
                     f"|dev| p50/p95/p99 {np.percentile(dev, 50):.4f}/{np.percentile(dev, 95):.4f}/{np.percentile(dev, 99):.4f}")}
-    #======= END FIX
 
 @check('Dust', 'hii', title='dust mass: RMSE(log10) < 10% and scaling as CLOUDY')   # fix 29: + 'as CLOUDY'
 def dust(ctx):
@@ -1745,10 +1693,6 @@ def dust(ctx):
         return SKIP, {'reason': f'abbundances module not avaiable: {exc}', 'rmse_dex': r}
     q_h = ctx.emu.Qh_unit_lookup(ctx.X)
     dust = ctx.col('xi_d') * np.array([chem.metal_mass_per_H(v) for v in ctx.col('log_zeta_O')])
-    #====== FIX
-    # fix 29: CLOUDY itself follows the Stromgren scaling within 0.2 dex in only ~80% of the models (430k holdout
-    # 0.805), so the emulator is compared with the CLOUDY fraction on the SAME models: it must not lose more than
-    # max_scaling_drop of it. was: frac >= TG['dust.min_pass_fraction'] (0.9) for the emulator alone
     max_scaling_drop = 0.02
     scale_ref = np.log10((1.0 - ctx.col('f_esc_meas')) * dust * q_h) - ctx.col('lognH_HII')
     def scaling_fraction(m):
@@ -1764,16 +1708,7 @@ def dust(ctx):
         'max_scaling_drop': max_scaling_drop, 'n': int(ok.sum()),
         'summary': (f"rmse {r:.4f} dex (need < {EMUL.FRAC_10PCT_DEX:.4f}); scaling within 0.2 dex: emulator "
                     f"{frac:.3f}, CLOUDY {frac_cl:.3f} (need >= CLOUDY - {max_scaling_drop})")}
-    #======= END FIX
 
-#====== FIX
-# fix 32: predict_batch rejects the inputs outside the training domain; the check verifies it (every physical
-# input moved 0.25 domain widths below and above the domain, one at a time, from a holdout model) and that the
-# in-domain models are accepted. The growth of the sigma out of the domain (the old criterion) is reported only:
-# the GP of some families does not grow there (lyc_opaque latent variance x1.00 at 2 widths on the 430k artifact).
-# was: @check('OOD', 'hii', title='sigma of SVGP increase out of domain')
-#      def ood(ctx):
-#          return ood_growth(ctx)
 @check('OOD', 'hii', title='inputs outside the training domain rejected (sigma growth reported)')
 def ood(ctx, step=0.25):
     emu = ctx.emu
@@ -1808,11 +1743,7 @@ def ood(ctx, step=0.25):
         'summary': (f"{len(rejected) - len(bad)}/{len(rejected)} out-of-domain probes rejected, in-domain accepted: "
                     f"{accepted}; sigma growth (reported): {g_status}"
                     + (f", weak in {', '.join(weak)}" if weak else ''))}
-#======= END FIX
 
-#====== FIX
-# fix 35: no PASS/FAIL (status INFO): galaxies per second with the sigma and with the means only; the fits decide
-# which one they need. was: PASS if >= 100 galaxies/s at batch 8 with 8 threads (with sigma), else FAIL
 @check('Th.put', 'hii', title='throughput on CPU: galaxies/s with sigma and with the means only (reported)')
 def c_throughput(ctx):
     a = ctx.args
@@ -1835,7 +1766,6 @@ def c_throughput(ctx):
                     f"{one['means_only']:.0f} means only; best {many['with_sigma']['galaxies_per_s']:.0f} with sigma "
                     f"(batch {many['with_sigma']['batch']}), {many['means_only']['galaxies_per_s']:.0f} means only "
                     f"(batch {many['means_only']['batch']})")}
-#======= END FIX
 
 @check('Size', 'hii', title='footprint of files and RAM at runtime')
 def c_footprint(ctx):
@@ -1878,11 +1808,8 @@ def _scan(ctx, axis, n_points=200, n_steps=5):
     X[:, i] = np.tile(np.linspace(lo, hi, n_steps), len(base))
     mu, var = predict_gp(ctx.emu, X, chunk=4096)
     mean, sig = physical(ctx.emu, 'lines', mu['lines'], var['lines'], X)
-    #====== FIX
-    # fix 28: lines at the training floor of the ratios (flagged by predict_batch as not reliable)
     from galapy.spectroscopy.hii_emulator import lines_below_floor
     flag = lines_below_floor(ctx.emu.prep['lines'], mean)
-    #======= END FIX
     cat = ctx.lines()
     idx = {k: cat.find(*v) for k, v in EMUL.SCAN_HII.items()}
     s = lambda *names: sum(mean[:, idx[n]] for n in names)
@@ -1894,16 +1821,11 @@ def _scan(ctx, axis, n_points=200, n_steps=5):
               'OI/Ha': (np.log10(s('OI_6300') / s('H_alpha')), sl('OI_6300', 'H_alpha')),
               'O32': (np.log10(s('OIII_5007') / s('OII_3726', 'OII_3729')),
                       sl('OIII_5007', 'OII_3726', 'OII_3729'))}
-    #====== FIX
-    # fix 28: + the floor flag of each ratio (True if any of its lines is flagged)
-    # was: return {k: (v.reshape(len(base), n_steps), e.reshape(len(base), n_steps))
-    #              for k, (v, e) in ratios.items()}
     lines_of = {'SII/Ha': ('SII_6716', 'SII_6731', 'H_alpha'), 'SIII/Ha': ('SIII_9069', 'SIII_9531', 'H_alpha'),
                 'OI/Ha': ('OI_6300', 'H_alpha'), 'O32': ('OIII_5007', 'OII_3726', 'OII_3729')}
     fl = {k: np.any([flag[:, idx[n]] for n in names], axis=0) for k, names in lines_of.items()}
     return {k: (v.reshape(len(base), n_steps), e.reshape(len(base), n_steps), fl[k].reshape(len(base), n_steps))
             for k, (v, e) in ratios.items()}
-    #======= END FIX
 
 
 def _monotone_fraction(ratio, err, sign, flagged=None):   # fix 28: + flagged
@@ -1931,14 +1853,10 @@ def _monotone_fraction(ratio, err, sign, flagged=None):   # fix 28: + flagged
     """
     step = np.diff(ratio, axis=1) * sign
     tol = np.sqrt(err[:, 1:] ** 2 + err[:, :-1] ** 2)
-    #====== FIX
-    # fix 28: steps touching a point at the ratio floor are not graded
-    # was: return float(np.mean(np.all(step >= -tol, axis=1)))
     ok = step >= -tol
     if flagged is not None:
         ok |= flagged[:, 1:] | flagged[:, :-1]
     return float(np.mean(np.all(ok, axis=1)))
-    #======= END FIX
 
 
 @check('ARD', 'hii', title='sanity check in ARD and monotonic')
@@ -1962,10 +1880,6 @@ def ard(ctx, min_fraction=0.9, max_ls_ratio=10.0):
     expect = {'F_star': {'SII/Ha': -1, 'SIII/Ha': -1},
               'f_esc_meas': {'O32': +1, 'SII/Ha': -1, 'OI/Ha': -1}}
     scans, ok = {}, a_ok
-    #====== FIX
-    # fix 28: the steps touching a line at the training floor of the ratios are not graded; the fraction of
-    # flagged points of every scan is reported
-    # was: scans[axis] = {k: round(_monotone_fraction(*sc[k], s), 3) for k, s in want.items()}
     flagged = {}
     for axis, want in expect.items():
         sc = _scan(ctx, axis)
@@ -1984,7 +1898,6 @@ def ard(ctx, min_fraction=0.9, max_ls_ratio=10.0):
                                                             if 'reported' not in a for k, v in d.items())
                                                 + (f"; below {min_fraction}: {low}" if low else '')
                                                 + f"; lengthscale ratio max {max(ratio_ls, default=float('nan')):.2f} (<= {max_ls_ratio})")}
-    #======= END FIX
 
 
 @check('Bins', 'hii', title='check per tau_ssp bins')
@@ -2058,11 +1971,8 @@ def run_checks(ctx, only=None):
         report[gid] = {'status': status, 'blocking': blocking, 'title': title,
                        'seconds': round(time.perf_counter() - t0, 2), 'detail': detail}
         print(f"[emul-val] {gid:8s} {status:5s} {title}", flush=True)
-        #====== FIX
-        # fix 34: warnings of a check (detail['warnings']) in the log, below its status
         for w in (detail.get('warnings') or []) if isinstance(detail, dict) else []:
             print(f"[emul-val]   WARNING {gid}: {w}", flush=True)
-        #======= END FIX
     return report
 
 
@@ -2092,11 +2002,8 @@ def render_markdown(rep):
     for gid, g in rep['gates'].items():
         d = g['detail']
         summ = d.get('summary') or d.get('reason') or ''
-        #====== FIX
-        # fix 34: warnings of the check after its summary
         if d.get('warnings'):
             summ += ' **WARNING:** ' + '; '.join(d['warnings'])
-        #======= END FIX
         rows.append(f"| {gid} | {g['status']} | {'si' if g['blocking'] else ''} | {g['title']} | {summ} |")
     # checks with their own tables (e.g. the throughput grid) get a section before the raw JSON
     for gid, g in rep['gates'].items():

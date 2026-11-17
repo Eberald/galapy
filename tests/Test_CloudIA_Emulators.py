@@ -182,14 +182,10 @@ def test_validate_emulator_runs_every_hii_check(hii_artifact, tmp_path):
             '--tp-threads', '1', '--tp-batches', '8', '--tp-min-time', '0.05'])   # small throughput grid
     checks = json.loads(rep.read_text())['gates']
     assert {c for c, v in V.CHECKS.items() if v[1] == 'hii'} == set(checks)
-    #====== FIX
-    # fix 35: Th.put only reports (INFO), with and without sigma
-    # was: assert all(v['status'] in ('PASS', 'FAIL', 'SKIP') for v in checks.values()), \
     assert all(v['status'] in ('PASS', 'FAIL', 'SKIP', 'INFO') for v in checks.values()), \
         {k: v['detail'] for k, v in checks.items() if v['status'] == 'ERROR'}
     assert checks['Th.put']['status'] == 'INFO'
     assert set(checks['Th.put']['detail']['galaxies_per_s_one_galaxy_per_call']) == {'with_sigma', 'means_only'}
-    # fix 32: the out-of-domain probes are rejected by predict_batch
     assert checks['OOD']['detail']['in_domain_accepted'] and not checks['OOD']['detail']['not_rejected']
     #======= END FIX
     skipped = ['Midnodes'] + ([] if torch.cuda.is_available() else ['GPU'])   # need --midnode-corpus / a GPU
@@ -198,8 +194,6 @@ def test_validate_emulator_runs_every_hii_check(hii_artifact, tmp_path):
     assert checks['Calibr.']['blocking'] and rep.with_suffix('.md').is_file()
 
 
-#====== FIX
-# fix 32: the artifact stores the training domain and predict_batch rejects inputs outside it
 @pytest.mark.unit
 def test_predict_batch_rejects_inputs_outside_the_training_domain(hii_artifact):
     import json
@@ -223,8 +217,6 @@ def test_predict_batch_rejects_inputs_outside_the_training_domain(hii_artifact):
         with pytest.raises(ValueError, match='outside the training domain'):
             e.predict_batch(bad)
 
-
-# fix 28: in the ARD scans a step that touches a line at the ratio floor is not graded
 @pytest.mark.unit
 def test_monotone_fraction_does_not_grade_steps_at_the_ratio_floor():
     from galapy.spectroscopy.utils.validate_emulator import _monotone_fraction
@@ -233,7 +225,6 @@ def test_monotone_fraction_does_not_grade_steps_at_the_ratio_floor():
     assert _monotone_fraction(ratio, err, -1) == 0.5
     flagged = np.array([[False] * 4, [False, False, True, False]])               # the rise touches a floor point
     assert _monotone_fraction(ratio, err, -1, flagged) == 1.0
-#======= END FIX
 
 
 @pytest.mark.unit
