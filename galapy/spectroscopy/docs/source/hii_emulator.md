@@ -390,7 +390,7 @@ Measured on the 430k corpus (60 epochs, $M = 512$), the SVGP alone **underfits**
 training rows equals the one on the holdout (ratio 0.86–1.12), so more data do not help it (50k → 430k models moved
 the lines by 4%) and more inducing points help little (−13% per doubling of $M$, at ×4 memory and sigma cost). A
 small multilayer perceptron trained on the same targets is 3–5 times more accurate (holdout [N II] 6584: 0.061 → 0.012
-dex). Since fix 37 every family is therefore **neural** (`EMUL.NEURAL`):
+dex). Every family is therefore **neural** (`EMUL.NEURAL`):
 
 $$
 y_k(x) = R_k(x) + f_k(x), \qquad R = \frac1K\sum_{j=1}^{K} \mathrm{NN}_j(x), \qquad f_k \sim \text{SVGP on } y_k - R_k(x),
@@ -419,7 +419,7 @@ data; the closed-form updates of the active learning (conjugate posterior of the
 to that GP. With `--checkpoint-dir` the ensemble of every family is saved (`<fam>_nn.pt`), so a resumed job trains
 the GP on the same residuals.
 
-**Fewer inducing points for the GP of the residuals** (fix 38). With the networks the GP models only their residual
+**Fewer inducing points for the GP of the residuals**. With the networks the GP models only their residual
 (in the integration test its mean moved the holdout rmse_z of the lines from 0.0963 to 0.0961): its job is the sigma,
 and by default it has $M = 256$ inducing points (`EMUL.NN_GP_INDUCING`) instead of 512. The sigma costs $O(M^2)$ per
 output and the training $O(M^3 + BM^2)$ per step, so the GP trains ~5 times faster (~11 h instead of ~53 h on the
@@ -452,7 +452,7 @@ tails, so no single factor gives both 68% of the points within $1\sigma$ and 95%
 estimator ($q = 0.5$) fixes the core but leaves the tails overconfident (on the HII holdout, `cov95` 0.80–0.89 and
 up to 3% beyond $5\sigma$); $q = 0.95$ gives `cov95` $= 0.95$ in every family and 0.1–0.6% beyond
 $5\sigma$, with a conservative core (`cov68` 0.77–0.91). For a model error, an overconfident tail biases the
-posterior while a conservative core only widens it. The default is $q = 0.90$ (fix 27): on the 430k artifact
+posterior while a conservative core only widens it. The default is $q = 0.90$: on the 430k artifact
 (60 epochs, regime experts) $q = 0.95$ gave holdout `cov95` 0.954–0.966 and `lyc_opaque` failed the check with
 `cov68` 0.856 (half of its rows have the LyC at the training floor, predicted almost exactly, so the 95% quantile of
 the other half widened the core); refitted with $q = 0.90$ on the same calibration clouds every family is in the bands,
@@ -663,7 +663,7 @@ against $\mathcal N(0,1)$ per output is still reported, as information: with tho
 rejects gaussianity for any sigma.
 
 Warnings of a check (e.g. the critical lines above 5% in `crit_l`) are printed below its status in the log and
-appended to its summary in the report. Since fix 32 the artifact stores the training domain (min–max of the
+appended to its summary in the report. The artifact stores the training domain (min–max of the
 training rows of every physical input, `extras['domain']`) and `HIIEmulator.predict_batch` raises `ValueError`, naming
 the inputs, for any row outside it (slack `EMUL.DOMAIN_REL_TOL` = $10^{-3}$ of the range): out of the domain the GP
 sigma does not grow reliably (for `lyc_opaque` the latent variance is the same at two domain widths), so an
