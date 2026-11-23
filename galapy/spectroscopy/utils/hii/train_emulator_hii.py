@@ -29,11 +29,8 @@ from galapy.spectroscopy.utils.validate_emulator import (holdout_split, encode_t
                             holdout_scores, write_holdout, log_targets,
                             build_frozen_set, calibration_scale, coverage_scores,
                             per_output_scores, latent_predict, fit_sigma_x, sigma_x_factor)
-#====== FIX
-# fix 37: neural emulator (network ensemble for the mean, SVGP on the residuals)
 from galapy.spectroscopy.neural import (fit_family_networks, nn_settings, nn_select_outputs, explained_per_output,
                                         neural_scores, rms)
-#======= END FIX
 
 trap = getattr(np, 'trapezoid', None) or np.trapz
 
@@ -697,8 +694,6 @@ def available_memory():
         vals.append(int(os.environ['SLURM_MEM_PER_NODE']) * 2 ** 20)
     return min(vals) if vals else None
 
-#====== FIX
-# fix 38
 def resolve_inducing(inducing, inducing_lines, neural):
     """
     Inducing points of the PCA families and of the lines and scalars: the values given on the command line, else
@@ -714,7 +709,6 @@ def resolve_inducing(inducing, inducing_lines, neural):
     """
     default = EMUL.NN_GP_INDUCING if neural else 512
     return (inducing or default), (inducing_lines or default)
-#======= END FIX
 
 
 def init_inducing(Xz, n_out, M=512, seed=42):
@@ -992,14 +986,10 @@ def main():
                          '(default: data/emulators/hii.pt)')
     ap.add_argument('--meta', default='data/emulators/hii_meta.json',
                     help='JSON manifest of the training (default: data/emulators/hii_meta.json)')
-    #====== FIX
-    # fix 38: default None = 512 for the SVGP alone, EMUL.NN_GP_INDUCING with the networks (resolve_inducing)
-    # was: default=512 for both
     ap.add_argument('--inducing', type=int, default=None, help='number of inducing points for the '
                     'families using PCA (default: 512, or EMUL.NN_GP_INDUCING with the networks)')
     ap.add_argument('--inducing-lines', type=int, default=None, help='number of inducing points '
                     'for the lines family and scalars (no PCA) (default: 512, or EMUL.NN_GP_INDUCING with the networks)')
-    #======= END FIX
     ap.add_argument('--var-target', type=float, default=0.9999, help='target variance explained'
                                                                     ' by PCA components (default: 0.9999)')
     ap.add_argument('--max-pca-components', type=int, default=100, help="maximum number of "
@@ -1050,8 +1040,6 @@ def main():
     ap.add_argument('--checkpoint-dir', default=None, help='directory of the per-family checkpoints, written at '
                     'every epoch; if it already holds checkpoints of the same training, the training resumes from '
                     'them (a family already finished is not trained again). Removed at the end of a complete run')
-    #====== FIX
-    # fix 37: neural emulator
     ap.add_argument('--no-neural', action='store_true', help='train the SVGP alone, without the network ensemble '
                     'for the mean (default: neural, EMUL.NEURAL)')
     ap.add_argument('--nn-folds', type=int, default=EMUL.NN_FOLDS, help='networks per family = folds of clouds of '
@@ -1063,16 +1051,11 @@ def main():
     ap.add_argument('--nn-lr', type=float, default=EMUL.NN_LR, help='peak learning rate of the one-cycle schedule '
                     '(default: %(default)g)')
     ap.add_argument('--nn-batch', type=int, default=EMUL.NN_BATCH, help='batch size of the networks (default: %(default)s)')
-    #======= END FIX
     args=ap.parse_args()
-    #====== FIX
-    # fix 37
+
     args.neural = EMUL.NEURAL and not args.no_neural
-    #======= END FIX
-    #====== FIX
-    # fix 38: inducing points of the GP, fewer when it models the residual of the networks
+    # inducing points of the GP, fewer when it models the residual of the networks
     args.inducing, args.inducing_lines = resolve_inducing(args.inducing, args.inducing_lines, args.neural)
-    #======= END FIX
 
 
     pathlib.Path(args.out).parent.mkdir(parents=True, exist_ok=True)
@@ -1152,13 +1135,11 @@ def main():
     extras['predictive_noise'] = True
     # map T_FUV -> FUV tilt of the PDR field. fitted on corpus, it travels with the T_FUV GP
     extras['tilt_from_tfuv'] = tilt_map_from_corpus(meta['wave_grid'], Y['trans'], Y['fuv_t'])
-    #====== FIX
-    # fix 32: training domain of the physical inputs (min-max of the training rows): HIIEmulator.predict_batch
+    # training domain of the physical inputs (min-max of the training rows): HIIEmulator.predict_batch
     # rejects the inputs outside it
     n_in = len(EMUL.INPUT_KEYS_HII)
     extras['domain'] = {'keys': list(EMUL.INPUT_KEYS_HII), 'lo': X[tr, :n_in].min(0).tolist(),
                         'hi': X[tr, :n_in].max(0).tolist()}
-    #======= END FIX
 
     # families of emulators (name, PCA, offset)
     # an expert exists when the targets of its base family do
@@ -1265,12 +1246,10 @@ def main():
 
         # calibration clouds encoded before the training, to choose the best checkpoint on them
         Yz_cal = encode_targets(prep, Y[fam][cal], log_scale=log_scale[cal] if lr_kw else None) if cal.any() else None
-        #====== FIX
-        # fix 37: neural family. K networks predict the mean (out-of-fold on the training rows, early stopping on the
-        # calibration clouds); the GP below is trained, checked and calibrated on the residuals, so every score of
-        # train_family, of the PC removal and of the sigma calibration is the one of the neural (rmse_z, coverage);
+
+        # neural family. K networks predict the mean; the GP below is trained, checked and calibrated on the residuals,
+        # so every score of train_family, of the PC removal and of the sigma calibration is the one of the neural (rmse_z, coverage);
         # the original targets are kept for the gate set and for the explained variance of the neural.
-        # With --checkpoint-dir the ensemble is saved, so a resumed job trains its GP on the same residuals
         nn, Yz_orig, Yz_te_orig, Yz_cal_orig = None, Yz, Yz_te, Yz_cal
         if args.neural:
             nn, Yz, Yz_te, Yz_cal = fit_family_networks(
@@ -1281,7 +1260,6 @@ def main():
             tqdm.write(f"[hii-train] neural {fam}: {c['folds']} networks {c['depth']}x{c['width']}, {c['epochs']} epochs"
                        + (" (resumed)" if c.get('resumed') else "") + f" | rmse_z out-of-fold {rms(Yz):.4f}, holdout "
                        f"{rms(Yz_te):.4f} (constant predictor {rms(Yz_te_orig):.4f}) | the GP learns the residuals")
-        #======= END FIX
         # epochs and evaluation period of the family (scaled for the experts)
         m, lik, hist, ep_t, te_hist, best_epoch = train_family(Xz[tr], Yz, M_fam, epochs_of[fam], args.batch_size, args.lr,
                                                    device, args.seed, test=(Xz[te], Yz_te), eval_every=eval_of[fam],
@@ -1301,28 +1279,22 @@ def main():
         # variance per wavelength that decode adds to the sigma
         if prep['pca'] is not None:
             if Yz_cal is not None:
-                #====== FIX
-                # fix 37: a neural PC is kept if the neural (networks + GP) predicts it better than its mean,
-                # judged against the original targets: the explained variance of the residual alone would remove
-                # every PC the networks already predict
-                # was: _, expl_cal = per_output_scores(m, Xz[cal], Yz_cal, device)
+                # neural PC is kept if the neural (networks + GP) predicts it better than its mean, judged against the original targets
                 if nn is not None:
                     mu_c, _ = latent_predict(m, Xz[cal], device, likelihood=lik)
                     expl_cal = np.nan_to_num(explained_per_output(Yz_cal - mu_c, Yz_cal_orig), nan=-np.inf)
                 else:
                     _, expl_cal = per_output_scores(m, Xz[cal], Yz_cal, device)
-                #======= END FIX
+
                 keep = np.flatnonzero(expl_cal > EMUL.PC_MIN_EXPLAINED)
                 if 0 < len(keep) < len(expl_cal):
                     m, lik = select_outputs(m, lik, keep)
                     prep = drop_pcs(prep, keep)
                     Yz, Yz_te, Yz_cal = Yz[:, keep], Yz_te[:, keep], Yz_cal[:, keep]
-                    #====== FIX
-                    # fix 37: the same outputs of the networks and of the original targets
+                    # the same outputs of the networks and of the original targets
                     if nn is not None:
                         nn = nn_select_outputs(nn, keep)
                         Yz_orig, Yz_te_orig, Yz_cal_orig = Yz_orig[:, keep], Yz_te_orig[:, keep], Yz_cal_orig[:, keep]
-                    #======= END FIX
                     tqdm.write(f"[hii-train] {fam}: removed {len(expl_cal) - len(keep)} of {len(expl_cal)} PCs "
                                f"(explained <= {EMUL.PC_MIN_EXPLAINED:g} on the calibration clouds): "
                                f"{prep['pca']['dropped_pcs']}")
@@ -1380,8 +1352,7 @@ def main():
         # dictionary of state on CPU
         models[fam] = {'model': {k: v.cpu() for k, v in m.state_dict().items()},
                        'likelihood': {k: v.cpu() for k, v in lik.state_dict().items()}}
-        #====== FIX
-        # fix 37: the networks travel with the GP of the family; holdout scores of the networks and of the neural
+        # the networks togheder with the GP of the family; holdout scores of the networks and of the neural
         if nn is not None:
             models[fam]['nn'] = {'states': nn['states'], 'config': nn['config']}
             mu_t, _ = latent_predict(m, Xz[te], device, likelihood=lik)
@@ -1390,7 +1361,7 @@ def main():
             tqdm.write(f"[hii-train] neural {fam}: holdout rmse_z networks {h['rmse_z_te_networks']:.4f} -> networks + GP "
                        f"{h['rmse_z_te_networks_gp']:.4f}, explained {h['explained_te_networks']:.4f} -> "
                        f"{h['explained_te_networks_gp']:.4f} (equal weight per output)")
-        #======= END FIX
+
         extras[f'{fam}_prep'] = prep
         extras[f'{fam}_elbo_history'] = hist
         extras[f'{fam}_holdout_history'] = te_hist
@@ -1398,7 +1369,7 @@ def main():
         Yz_by_fam[fam] = Yz
         # the frozen gate set has one row per holdout model, an expert covers only its regime
         if regime_of(fam)[1] is None:
-            Yz_te_by_fam[fam] = Yz_te_orig      # fix 37: the targets, not the residuals (was: Yz_te)
+            Yz_te_by_fam[fam] = Yz_te_orig      # the targets, not the residuals
         else:
             del Y[fam]
     pbar.close()
@@ -1508,7 +1479,7 @@ def main():
                 'families': {k: (extras[f'{k}_prep']['pca']['n_components']
                                  if extras[f'{k}_prep']['pca'] else int(Y[regime_of(k)[0]].shape[1])) for k, _, _ in FAM},
                 'regimes': extras.get('regimes'),
-                # fix 37: neural families and their holdout scores
+                # neural families and their holdout scores
                 'neural': ({'per_family': {k: extras[f'{k}_neural'] for k, _, _ in FAM if f'{k}_neural' in extras}}
                            if args.neural else None),
                 'epochs_per_family': epochs_of,
@@ -1520,7 +1491,7 @@ def main():
     if args.checkpoint_dir:
         for fam, _, _ in FAM:
             pathlib.Path(args.checkpoint_dir, f'{fam}.pt').unlink(missing_ok=True)
-            pathlib.Path(args.checkpoint_dir, f'{fam}_nn.pt').unlink(missing_ok=True)     # fix 37
+            pathlib.Path(args.checkpoint_dir, f'{fam}_nn.pt').unlink(missing_ok=True)
         print(f"[hii-train] checkpoints removed from {args.checkpoint_dir}")
 
 if __name__ == '__main__':
