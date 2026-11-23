@@ -8,10 +8,7 @@ import gpytorch
 import galapy.internal.emulators as EMUL
 
 from galapy.spectroscopy.svgp import (BatchedSVGPS, load_artifacts, predictive_cache, fast_predict, decode)
-#====== FIX
-# fix 37: network ensemble of the neural families
 from galapy.spectroscopy.neural import nn_cache, nn_predict
-#======= END FIX
 
 
 
@@ -593,14 +590,8 @@ class HIIEmulator:
         self.energy_tabs = None         # weights of the energy integrals on the continuum grid (None for artifacts without the incident SED)
         self.energy_gp = None
         self.regimes = None             # regime experts of the artifact {'input', 'ranges', 'blend'}, None without experts
-        #====== FIX
-        # fix 32: training domain of the physical inputs {'keys', 'lo', 'hi'}, None for artifacts without it
-        self.domain = None
-        #======= END FIX
-        #====== FIX
-        # fix 37: settings of the network ensemble of every neural family (empty for an SVGP-only artifact)
-        self.neural = {}
-        #======= END FIX
+        self.domain = None              # training domain of the physical inputs {'keys', 'lo', 'hi'}
+        self.neural = {}                # settings of the network ensemble of every neural family (empty for an SVGP-only artifact)
 
     # weight of the opaque expert for each row (None without experts) and experts not needed by the batch
     def regime_w(self, theta_batch):
@@ -687,12 +678,12 @@ class HIIEmulator:
             # cache the predictions of the emulator
             self.cache[name] = {k: (v.to(self.device) if torch.is_tensor(v) else v)
                                 for k, v in predictive_cache(gp, lik).items()}
-            #====== FIX
-            # fix 37: neural family: the K networks, stacked; fast_predict adds their mean to the GP mean
+
+            # neural family: the K networks, stacked; fast_predict adds their mean to the GP mean
             if 'nn' in fam[name]:
                 self.cache[name]['nn'] = nn_cache(fam[name]['nn'], self.device)
                 self.neural[name] = dict(fam[name]['nn']['config'])
-            #======= END FIX
+
             self.prep[name] = ex[f'{name}_prep']
             # squared PCA components for the propagation of the variance, once (not at every call)
             if self.prep[name]['pca'] is not None:
@@ -724,28 +715,38 @@ class HIIEmulator:
         self.sed_inputs = bool(ex.get('sed_inputs'))
         self.tilt_from_tfuv = ex.get('tilt_from_tfuv')
         self.energy_tabs = incident_tables(self.qh_nodes, self.wave_grid) if 'energy' in self.cache else None
-        #====== FIX
-        # fix 32: training domain; an artifact without it predicts as before, with a warning
+
+        # training domain; an artifact without it predicts as before, with a warning
         self.domain = ex.get('domain')
         if self.domain is None:
             print("[hii-emulator] WARNING: artifact without the training domain, the inputs of predict_batch "
                   "are not checked")
         elif list(self.domain['keys']) != self.input_keys[:len(self.domain['keys'])]:
             raise ValueError(f"[hii-emulator] domain keys {self.domain['keys']} do not match the inputs {self.input_keys}")
-        #======= END FIX
         return self
 
-    #====== FIX
-    # fix 32: inputs outside the training domain are rejected (ValueError naming them): the GP sigma does not grow
+    # inputs outside the training domain are rejected (ValueError naming them): the GP sigma does not grow
     # reliably out of the domain (OOD check of validate_emulator), so an extrapolation would come with a wrong sigma
     def check_domain(self, theta_batch):
         """
-        Raises ValueError if any row of theta_batch has a physical input outside the training domain of the artifact
-        (min-max of the training rows, with EMUL.DOMAIN_REL_TOL of the range as slack) or not finite. Artifacts
-        without a domain are not checked.
+        Validate physical input values against the emulator artifact training domain.
+
+        The validation uses the stored per-input lower and upper bounds and applies the
+        configured relative tolerance as slack around each range. Inputs are coerced to
+        a two-dimensional floating-point array, and only the columns covered by the
+        stored domain bounds are checked. When no domain metadata is available, the
+        validation is skipped.
 
         Parameters:
-        theta_batch (array-like): (N, 9) physical inputs, in the order of input_keys.
+        theta_batch (array-like): Physical input values to validate. Rows represent
+            input samples, and columns are expected to follow the domain key order.
+
+        Returns:
+        None: This method does not return a value.
+
+        Raises:
+        ValueError: If any checked value is not finite or falls outside the tolerated
+            training-domain bounds.
         """
         if not self.domain:
             return
@@ -759,10 +760,8 @@ class HIIEmulator:
                              for r, c in list(zip(rows, cols))[:5])
             raise ValueError(f"[hii-emulator] {int(bad.any(1).sum())} of {len(x)} rows outside the training domain: "
                              f"{what}{' ...' if len(rows) > 5 else ''}")
-    #======= END FIX
 
-    #====== FIX
-    # fix 37: the two uncertainties of the neural in the GP space, for the acquisition of the active learning
+    # the two uncertainties of the neural in the GP space, for the acquisition of the active learning (WIP)
     def latent_uncertainty(self, theta_batch):
         """
         Uncertainty of every family in the GP space (standardized targets / whitened PCA scores), per row and output:
@@ -785,7 +784,6 @@ class HIIEmulator:
                         else np.zeros_like(v_gp))
                 out[name] = (v_gp, v_nn)
         return out
-    #======= END FIX
 
     def standardize(self, theta_batch):
         """
@@ -864,12 +862,10 @@ class HIIEmulator:
                 energy fraction c of the incident energy, with the transmission and the continuum rescaled to them.
 
         Raises:
-        ValueError: if a row is outside the training domain of the artifact (check_domain, fix 32).
+        ValueError: if a row is outside the training domain of the artifact (check_domain).
         """
-        #====== FIX
-        # fix 32: reject inputs outside the training domain
+        # reject inputs outside the training domain
         self.check_domain(theta_batch)
-        #======= END FIX
         x = self.standardize(theta_batch)
         dec = {}
         # weight of the opaque expert; an expert with zero weight on the whole batch is not evaluated
