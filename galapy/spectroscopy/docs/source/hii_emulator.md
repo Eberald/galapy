@@ -113,8 +113,8 @@ usage: galapy-train-hii [-h] [--corpus CORPUS] [--out OUT] [--meta META] [--indu
 | `--corpus` | `CORPUS` | Merged HII corpus. <br> Default: `data/products/hii_grid.h5`. |
 | `--out` | `OUT` | Stem of the artifacts: writes `<stem>_{lines,cont,grain,scalars}.pt`, the transmission (`<stem>_trans.pt`, or `<stem>_trans_opaque.pt` and `<stem>_trans_thin.pt` with the experts), `<stem>_lyc.pt` with the experts, and the companion files. <br> Default: `data/emulators/hii.pt`. |
 | `--meta` | `META` | JSON manifest of the training. <br> Default: `data/emulators/hii_meta.json`. |
-| `--inducing` | `INDUCING` | Inducing points of the PCA families. <br> Default: `512`. |
-| `--inducing-lines` | `INDUCING_LINES` | Inducing points of the lines and of the scalars. <br> Default: `512` (was 256: on 45k models and 60 epochs, 512 lowered the median line error from 0.092 to 0.081 dex, at +5% prediction time with the means only and +25% with the sigma). |
+| `--inducing` | `INDUCING` | Inducing points of the PCA families. <br> Default: `256` with the networks (`EMUL.NN_GP_INDUCING`, the GP models only their residual), `512` with `--no-neural`. |
+| `--inducing-lines` | `INDUCING_LINES` | Inducing points of the lines and of the scalars. <br> Default: `256` with the networks (`EMUL.NN_GP_INDUCING`), `512` with `--no-neural` (for the SVGP alone, on 45k models and 60 epochs, 512 lowered the median line error from 0.092 to 0.081 dex, at +5% prediction time with the means only and +25% with the sigma). |
 | `--var-target` | `VAR_TARGET` | Variance the PCA components must explain. <br> Default: `0.9999`. |
 | `--max-pca-components` | `MAX_PCA_COMPONENTS` | Total PCA components, shared among the PCA families. <br> Default: `100`. |
 | `--rel-floor` | `[FAM=]VALUE ...` | Floor before the $\log_{10}$, relative to the peak of each model; `FAM=VALUE` sets one family, a bare `VALUE` all of them, `0` disables it. The transmission ignores it: it is emulated as $\log_{10}\tau$, with $\tau$ clipped (`EMUL.TRANS_TAU_RANGE`). <br> Default: `lines=0 cont=1e-10 grain=1e-10 trans=1e-05` (`lines=1e-10` with `--line-targets absolute`). |
@@ -134,6 +134,11 @@ usage: galapy-train-hii [-h] [--corpus CORPUS] [--out OUT] [--meta META] [--indu
 | `--calib-quantile` | `CALIB_QUANTILE` | Quantile $q$ of $\lvert r\rvert$ of the calibration estimator (`0.5` is the median estimator). <br> Default: `0.90`. |
 | `--no-sigma-x` | None | Do not fit the input-dependent sigma $g_k(x)$ on the calibration clouds: only the global scale $s_k$. <br> Default: fitted (`EMUL.SIGMA_X = True`). |
 | `--no-sed-inputs` | None | Do not append the SED descriptors of the node to the inputs of the GP. <br> Default: appended when the corpus has the incident SED. |
+| `--no-neural` | None | Train the SVGP alone, without the network ensemble for the mean (section *6-bis*). <br> Default: neural (`EMUL.NEURAL = True`). |
+| `--nn-folds` | `NN_FOLDS` | Networks per family = folds of clouds of the out-of-fold residuals. <br> Default: `5`. |
+| `--nn-width` / `--nn-depth` | `NN_WIDTH` / `NN_DEPTH` | Units per hidden layer and hidden layers of every network. <br> Default: `256` / `4`. |
+| `--nn-epochs` | `NN_EPOCHS` | Epochs of every network (one-cycle schedule); the weights kept are those of the best epoch on the calibration clouds. <br> Default: `150`. |
+| `--nn-lr` / `--nn-batch` | `NN_LR` / `NN_BATCH` | Peak learning rate and batch size of the networks. <br> Default: `2e-3` / `1024`. |
 | `--pca-fit-max` | `PCA_FIT_MAX` | Maximum number of training models the PCA of `cont`, `grain` and `trans` is fitted on, drawn at random with `--seed` (`0` = all). Mean, sd and PC scores use every training model. <br> Default: `100000` (`EMUL.PCA_FIT_MAX`). |
 | `--no-memory-check` | None | Train even if the estimated peak memory exceeds 85% of the memory available to the job (see *Memory* below). |
 | `--device` | `{auto,cpu,cuda}` | Device of the training; `auto` takes the GPU when available. <br> Default: `auto`. |
@@ -379,6 +384,59 @@ components the PCA left out, becomes a residual variance per wavelength that the
 training on 430k models (without experts) this removed 13 of the 44 components of the transmission, the noisy last
 ones, and none of the continua.
 
+### 6-bis. Neural networks for the mean, SVGP on the residuals
+
+Measured on the 430k corpus (60 epochs, $M = 512$), the SVGP alone **underfits**: in every family its rmse on the
+training rows equals the one on the holdout (ratio 0.86–1.12), so more data do not help it (50k → 430k models moved
+the lines by 4%) and more inducing points help little (−13% per doubling of $M$, at ×4 memory and sigma cost). A
+small multilayer perceptron trained on the same targets is 3–5 times more accurate (holdout [N II] 6584: 0.061 → 0.012
+dex). Every family is therefore **neural** (`EMUL.NEURAL`):
+
+$$
+y_k(x) = R_k(x) + f_k(x), \qquad R = \frac1K\sum_{j=1}^{K} \mathrm{NN}_j(x), \qquad f_k \sim \text{SVGP on } y_k - R_k(x),
+$$
+
+in the same space of the GP targets (standardized log targets, line ratios, whitened PCA scores), so preprocessing,
+decoding, experts, constraints and validation are unchanged: `svgp.fast_predict` adds the mean of the networks to the
+mean of the GP. The training of a family (module `galapy.spectroscopy.neural`):
+
+1. the training clouds are dealt in $K$ folds (`--nn-folds`, all the models of a cloud in the same fold);
+2. network $j$ (`--nn-depth` hidden layers of `--nn-width` units, SiLU, AdamW with a one-cycle learning rate) is
+   trained on the clouds outside fold $j$, with early stopping on the calibration clouds;
+3. every training model gets the prediction of the network that has not seen it (**out-of-fold**): on its own rows a
+   network errs about half as much as on new models, and a GP trained on in-sample residuals would give a sigma that
+   is too small;
+4. the SVGP is trained, checked, pruned of its useless PCs and calibrated on the out-of-fold residuals: every score of
+   the log (`rmse_z`, coverage, $s_k$, $\sigma(x)$) is the one of the neural. A PC is kept if the neural predicts it
+   better than its mean against the original targets; the `explained` of the holdout history is the one of the
+   residual, the explained variance of the neural is in the manifest (`neural.per_family`);
+5. the $K$ networks travel in the artifact (`families[<fam>]['nn']`, ~4.4 MB per family at 5 × 4×256); their mean is
+   the prediction, their spread an uncertainty of the networks (`HIIEmulator.latent_uncertainty`, the acquisition of
+   the active learning together with the calibrated variance of the GP).
+
+The sigma of a neural family is the calibrated sigma of its GP, which models the residual and grows away from the
+data; the closed-form updates of the active learning (conjugate posterior of the inducing variables) apply unchanged
+to that GP. With `--checkpoint-dir` the ensemble of every family is saved (`<fam>_nn.pt`), so a resumed job trains
+the GP on the same residuals.
+
+**Fewer inducing points for the GP of the residuals**. With the networks the GP models only their residual
+(in the integration test its mean moved the holdout rmse_z of the lines from 0.0963 to 0.0961): its job is the sigma,
+and by default it has $M = 256$ inducing points (`EMUL.NN_GP_INDUCING`) instead of 512. The sigma costs $O(M^2)$ per
+output and the training $O(M^3 + BM^2)$ per step, so the GP trains ~5 times faster (~11 h instead of ~53 h on the
+430k corpus). Prediction speed (`predict_batch`, laptop, 8 threads; the production artifact with the GP cut to $M$
+and random networks of the right size, a timing only):
+
+| galaxies per second | 1 galaxy per call, sigma | means only | 8 galaxies per call, sigma | means only |
+|---|---|---|---|---|
+| SVGP alone, $M = 512$ | 59 | 229 | 134 | 248 |
+| networks + GP, $M = 512$ | 49 | 121 | 123 | 210 |
+| networks + GP, $M = 256$ (default) | 76 | 127 | 173 | 261 |
+| networks + GP, $M = 128$ | 92 | 133 | 194 | 276 |
+
+With the means only the networks dominate the cost (their ~40 MB of weights do not fit in the CPU cache at one
+galaxy per call). `--inducing` / `--inducing-lines` override the default; the calibration of the sigma (check
+`Calibr.`) decides whether 128 is enough.
+
 ### 7. Calibration of the sigma
 
 The SVGP sigma is not guaranteed to be honest, and it enters the likelihood of a fit as model error at every
@@ -394,7 +452,7 @@ tails, so no single factor gives both 68% of the points within $1\sigma$ and 95%
 estimator ($q = 0.5$) fixes the core but leaves the tails overconfident (on the HII holdout, `cov95` 0.80–0.89 and
 up to 3% beyond $5\sigma$); $q = 0.95$ gives `cov95` $= 0.95$ in every family and 0.1–0.6% beyond
 $5\sigma$, with a conservative core (`cov68` 0.77–0.91). For a model error, an overconfident tail biases the
-posterior while a conservative core only widens it. The default is $q = 0.90$ (fix 27): on the 430k artifact
+posterior while a conservative core only widens it. The default is $q = 0.90$: on the 430k artifact
 (60 epochs, regime experts) $q = 0.95$ gave holdout `cov95` 0.954–0.966 and `lyc_opaque` failed the check with
 `cov68` 0.856 (half of its rows have the LyC at the training floor, predicted almost exactly, so the 95% quantile of
 the other half widened the core); refitted with $q = 0.90$ on the same calibration clouds every family is in the bands,
@@ -605,7 +663,7 @@ against $\mathcal N(0,1)$ per output is still reported, as information: with tho
 rejects gaussianity for any sigma.
 
 Warnings of a check (e.g. the critical lines above 5% in `crit_l`) are printed below its status in the log and
-appended to its summary in the report. Since fix 32 the artifact stores the training domain (min–max of the
+appended to its summary in the report. The artifact stores the training domain (min–max of the
 training rows of every physical input, `extras['domain']`) and `HIIEmulator.predict_batch` raises `ValueError`, naming
 the inputs, for any row outside it (slack `EMUL.DOMAIN_REL_TOL` = $10^{-3}$ of the range): out of the domain the GP
 sigma does not grow reliably (for `lyc_opaque` the latent variance is the same at two domain widths), so an

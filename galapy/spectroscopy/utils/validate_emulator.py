@@ -1177,11 +1177,31 @@ def ood_growth(ctx, n_probe=20, steps=(0.25, 0.5, 1.0, 2.0)):
         ok &= mono and frac >= 0.95
     return (PASS if ok else FAIL), {'steps': list(steps), 'families': out}
 
-
-# holdout inputs moved inside the training domain for the checks that only time or measure predict_batch
-# (Th.put, Size): predict_batch rejects the inputs outside it, and a holdout model can sit outside the min-max of
-# the training rows
 def _in_domain(emu, X):
+    """
+    Limit sample coordinates to the emulator domain when a domain is available.
+
+    If the emulator object does not provide domain bounds, the input is returned
+    unchanged. When bounds are available, a floating-point copy of the input is
+    created and the leading coordinate columns covered by the domain are clipped
+    between their configured lower and upper limits.
+
+    Parameters:
+        emu (object): Object that may provide a domain mapping with lower and upper
+            bounds.
+        X (array-like): Samples to validate against the available domain.
+
+    Returns:
+        array-like or numpy.ndarray: Original samples when no domain is available;
+            otherwise, a floating-point array copy with bounded coordinate columns.
+
+    Raises:
+        TypeError: Raised when the provided samples or domain bounds cannot be
+            converted or compared as numeric array data.
+        ValueError: Raised when the provided samples do not have a compatible shape
+            for coordinate clipping.
+        KeyError: Raised when the domain mapping is missing required bound entries.
+    """
     dom = getattr(emu, 'domain', None)
     if not dom:
         return X
@@ -1212,8 +1232,7 @@ def _available_cpus():
         return os.cpu_count() or 1
 
 
-def throughput(ctx, threads=None, batches=None, min_time=0.5,
-               min_calls=5, with_sigma=True):
+def throughput(ctx, threads=None, batches=None, min_time=0.5, min_calls=5, with_sigma=True):
     """
     Measures the prediction speed of the emulator on a grid of torch thread counts x batch sizes.
 
@@ -1277,9 +1296,32 @@ def throughput(ctx, threads=None, batches=None, min_time=0.5,
 
 def throughput_tables(res, res_mean=None):
     """
-    The throughput grids as (Markdown for the report, aligned text lines for the log): galaxies per second with the
-    sigma and, if res_mean is given, with the means only (predict_batch(with_sigma=False)), and milliseconds per call
-    with the sigma, threads x batch. The reference cell (one galaxy = batch 8, at the reference threads) is marked *.
+    Builds throughput report content from benchmark grid data.
+
+    Creates Markdown-ready tables and aligned log lines for benchmark throughput
+    measurements across thread counts and batch sizes. The generated content covers
+    galaxies per second, optionally compares mean-only throughput, and includes
+    milliseconds per call for measurements that include sigma values. The reference
+    cell for one galaxy per call is marked with an asterisk, and summary lines
+    identify the best observed throughput configurations.
+
+    Args:
+        res (dict): Benchmark result mapping containing grid data, rows per galaxy,
+            available CPU count, reference thread count, and best throughput
+            metadata for measurements that include sigma values.
+        res_mean (dict | None): Optional benchmark result mapping with the same
+            relevant structure as res for mean-only throughput measurements.
+
+    Returns:
+        tuple[str, list[str]]: Markdown report text and aligned text lines suitable
+            for log output.
+
+    Raises:
+        KeyError: If required benchmark result keys or nested grid keys are missing.
+        TypeError: If benchmark result values do not support the expected mapping,
+            iteration, formatting, or string-joining operations.
+        ValueError: If a numeric value cannot be formatted with the expected format
+            specification.
     """
     grid, rg = res['grid'], res['rows_per_galaxy']
     batches = sorted({b for row in grid.values() for b in row})
@@ -1325,7 +1367,7 @@ def footprint(ctx, budget_rss_gib=2.0):
              attributes such as `stem` for file naming and `sector` with details like `parts`, `emulator`,
              and `predict`.
         budget_rss_gib (float, optional): The RAM budget in GiB for the peak memory usage during loading
-                                          and predictions. Defaults to 2.0 .
+                                          and predictions. Defaults to 2.0.
 
     Returns:
         tuple: A tuple comprising:
@@ -1403,8 +1445,9 @@ def per_node_bin(ctx, line_gate):
         bins[f"{10 ** t:.3g} yr"] = {'n': int(rows.size), 'accuracy': s_acc,
                                      'calibration': s_cal, 'failing_families': d_cal.get('failing_families'),
                                      'worst_line_dex': d_acc.get('worst_dex')}
+        # the accuracy of the lines in a bin gives a warning (as crit_l above 5%), only the calibration fails
         ok &= s_cal != FAIL
-
+    # warnings for the bins whose worst critical line is above the crit_l threshold; summary
     warn = [f"{b}: worst critical line {v['worst_line_dex']:.4f} dex > {EMUL.CRIT_LINE_MAX_DEX:.4f} (20%)"
             for b, v in bins.items() if v['accuracy'] == FAIL]
     bad_cal = {b: v['failing_families'] for b, v in bins.items() if v['calibration'] == FAIL}
@@ -1569,6 +1612,7 @@ def critical_lines(ctx, rows=None):
         r = rmse_dex(pred[:, j], true[:, j], g)
         out[name] = {'n': int(g.sum()), 'rmse_dex': round(r, 5)}
         worst = max(worst, r) if np.isfinite(r) else worst
+    #pass below CRIT_LINE_MAX_DEX (20%), warning for the lines above CRIT_LINE_WARN_DEX (5%)
     warn = [f"{name} {v['rmse_dex']:.4f} dex > 5% ({EMUL.CRIT_LINE_WARN_DEX:.4f})" for name, v in out.items()
             if isinstance(v, dict) and np.isfinite(v['rmse_dex']) and v['rmse_dex'] >= EMUL.CRIT_LINE_WARN_DEX]
     name_w = max((n for n, v in out.items() if isinstance(v, dict) and np.isfinite(v['rmse_dex'])),
@@ -1592,6 +1636,7 @@ def oiii(ctx):
          & (pred[:, j4] > 0) & (pred[:, j5] > 0))
     r_emu, r_cl = pred[g, j4] / pred[g, j5], true[g, j4] / true[g, j5]
     dev = np.abs(r_emu / r_cl - 1.0)
+    # the criterion is the typical model (median deviation < tolerance)
     tol = TG['oiii.max_rel_dev']
     out = dev > tol
     Xg, keys_g = ctx.X[g], np.asarray(ctx.keys)[g]
@@ -1615,6 +1660,7 @@ def oiii(ctx):
         'p95_rel_dev_from_cloudy': round(float(np.percentile(dev, 95)), 5),
         'median_rel_dev_from_cloudy': round(float(np.median(dev)), 5), 'tolerance': TG['oiii.max_rel_dev'],
         'cloudy_ratio_median_p1_p99': [round(float(v), 5) for v in np.percentile(r_cl, [50, 1, 99])],
+        # outliers and where they are
         'outliers': {'fraction': round(float(out.mean()), 4), 'n': int(out.sum()), 'by_input_quintile': where,
                      'highest_rates': [{'input': k, 'quintile': q + 1, 'rate': r} for r, k, q in top],
                      'worst_models': worst10},
@@ -1673,6 +1719,7 @@ def energy(ctx, n_max=2048, tol=0.05, min_fraction=0.95):
     frac = float(np.mean(dev <= tol))
     t_tol = TG['transparency.tolerance']
     t_ok = bool(T_emu.min() >= -t_tol and T_emu.max() <= 1.0 + t_tol)
+    # fraction within the tolerance (5%) decides, the one within 1% is reported
     return (PASS if frac >= min_fraction and t_ok else FAIL), {
         'n': int(rows.size), 'tolerance': tol, 'fraction_within_tolerance': round(frac, 4),
         'min_fraction': min_fraction, 'fraction_within_1pct': round(float(np.mean(dev <= 0.01)), 4),
@@ -1681,7 +1728,7 @@ def energy(ctx, n_max=2048, tol=0.05, min_fraction=0.95):
         'summary': (f"within {tol:.0%}: {frac:.3f} (need {min_fraction}); within 1%: {np.mean(dev <= 0.01):.3f}; "
                     f"|dev| p50/p95/p99 {np.percentile(dev, 50):.4f}/{np.percentile(dev, 95):.4f}/{np.percentile(dev, 99):.4f}")}
 
-@check('Dust', 'hii', title='dust mass: RMSE(log10) < 10% and scaling as CLOUDY')   # fix 29: + 'as CLOUDY'
+@check('Dust', 'hii', title='dust mass: RMSE(log10) < 10% and scaling as CLOUDY')
 def dust(ctx):
     from galapy.spectroscopy.utils.validate_grid import T as TG, _chemistry
     pred, true = ctx.phys('dust')[0][:, 0], ctx.Y['dust'][:, 0]
@@ -1693,6 +1740,7 @@ def dust(ctx):
         return SKIP, {'reason': f'abbundances module not avaiable: {exc}', 'rmse_dex': r}
     q_h = ctx.emu.Qh_unit_lookup(ctx.X)
     dust = ctx.col('xi_d') * np.array([chem.metal_mass_per_H(v) for v in ctx.col('log_zeta_O')])
+    # emulator is compared with the CLOUDY fraction on the SAME models
     max_scaling_drop = 0.02
     scale_ref = np.log10((1.0 - ctx.col('f_esc_meas')) * dust * q_h) - ctx.col('lognH_HII')
     def scaling_fraction(m):
@@ -1795,7 +1843,7 @@ def _scan(ctx, axis, n_points=200, n_steps=5):
           number of points and steps.
         - The second array contains the corresponding uncertainties (standard deviances in log10 space),
           reshaped similarly.
-        - (fix 28) The third array is True where a line of the ratio is at the training floor of the ratios
+        - The third array is True where a line of the ratio is at the training floor of the ratios
           (HIIEmulator lines_below_floor: emulated value not reliable), reshaped similarly.
 
     """
@@ -1808,8 +1856,10 @@ def _scan(ctx, axis, n_points=200, n_steps=5):
     X[:, i] = np.tile(np.linspace(lo, hi, n_steps), len(base))
     mu, var = predict_gp(ctx.emu, X, chunk=4096)
     mean, sig = physical(ctx.emu, 'lines', mu['lines'], var['lines'], X)
+
     from galapy.spectroscopy.hii_emulator import lines_below_floor
     flag = lines_below_floor(ctx.emu.prep['lines'], mean)
+
     cat = ctx.lines()
     idx = {k: cat.find(*v) for k, v in EMUL.SCAN_HII.items()}
     s = lambda *names: sum(mean[:, idx[n]] for n in names)
@@ -1821,6 +1871,7 @@ def _scan(ctx, axis, n_points=200, n_steps=5):
               'OI/Ha': (np.log10(s('OI_6300') / s('H_alpha')), sl('OI_6300', 'H_alpha')),
               'O32': (np.log10(s('OIII_5007') / s('OII_3726', 'OII_3729')),
                       sl('OIII_5007', 'OII_3726', 'OII_3729'))}
+
     lines_of = {'SII/Ha': ('SII_6716', 'SII_6731', 'H_alpha'), 'SIII/Ha': ('SIII_9069', 'SIII_9531', 'H_alpha'),
                 'OI/Ha': ('OI_6300', 'H_alpha'), 'O32': ('OIII_5007', 'OII_3726', 'OII_3729')}
     fl = {k: np.any([flag[:, idx[n]] for n in names], axis=0) for k, names in lines_of.items()}
@@ -1828,7 +1879,7 @@ def _scan(ctx, axis, n_points=200, n_steps=5):
             for k, (v, e) in ratios.items()}
 
 
-def _monotone_fraction(ratio, err, sign, flagged=None):   # fix 28: + flagged
+def _monotone_fraction(ratio, err, sign, flagged=None):
     """
     Computes the fraction of monotonic scans in the expected direction within
     the GP error margins. A single step in the wrong direction is allowed if it
@@ -1844,7 +1895,7 @@ def _monotone_fraction(ratio, err, sign, flagged=None):   # fix 28: + flagged
         sign: Integer indicating the expected direction of monotonicity. A
             positive `sign` checks for monotonic increase, while a
             negative `sign` checks for monotonic decrease.
-        flagged: (fix 28) optional boolean array like `ratio`, True where a line of the ratio is at the
+        flagged: optional boolean array like `ratio`, True where a line of the ratio is at the
             training floor; a step that touches a flagged point is not graded (counts as monotone).
 
     Returns:
@@ -1853,6 +1904,7 @@ def _monotone_fraction(ratio, err, sign, flagged=None):   # fix 28: + flagged
     """
     step = np.diff(ratio, axis=1) * sign
     tol = np.sqrt(err[:, 1:] ** 2 + err[:, :-1] ** 2)
+    # steps touching a point at the ratio floor are not graded
     ok = step >= -tol
     if flagged is not None:
         ok |= flagged[:, 1:] | flagged[:, :-1]
@@ -1880,6 +1932,7 @@ def ard(ctx, min_fraction=0.9, max_ls_ratio=10.0):
     expect = {'F_star': {'SII/Ha': -1, 'SIII/Ha': -1},
               'f_esc_meas': {'O32': +1, 'SII/Ha': -1, 'OI/Ha': -1}}
     scans, ok = {}, a_ok
+    # the steps touching a line at the training floor of the ratios are not graded;
     flagged = {}
     for axis, want in expect.items():
         sc = _scan(ctx, axis)
@@ -1898,7 +1951,6 @@ def ard(ctx, min_fraction=0.9, max_ls_ratio=10.0):
                                                             if 'reported' not in a for k, v in d.items())
                                                 + (f"; below {min_fraction}: {low}" if low else '')
                                                 + f"; lengthscale ratio max {max(ratio_ls, default=float('nan')):.2f} (<= {max_ls_ratio})")}
-
 
 @check('Bins', 'hii', title='check per tau_ssp bins')
 def bins(ctx):
@@ -2053,7 +2105,7 @@ def main(argv=None):
     checks = run_checks(ctx, set(a.checks.split(',')) if a.checks else None)
     rep = {'sector': s, 'emulator': a.emulator, 'corpus': a.corpus, 'holdout': ctx.holdout,
            'gates': checks, 'summary': {st: sum(c['status'] == st for c in checks.values())
-                                       for st in (PASS, FAIL, SKIP, ERROR, INFO)}}   # fix 35: + INFO
+                                       for st in (PASS, FAIL, SKIP, ERROR, INFO)}}
     pathlib.Path(a.report).parent.mkdir(parents=True, exist_ok=True)
     pathlib.Path(a.report).write_text(json.dumps(rep, indent=1, default=str))
     pathlib.Path(a.markdown).write_text(render_markdown(rep))

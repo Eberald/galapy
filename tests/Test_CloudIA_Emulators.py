@@ -118,7 +118,9 @@ def test_predict_standardises_the_input_and_matches_gpytorch(hii_artifact):
     with torch.no_grad(), gpytorch.settings.fast_pred_var(False):
         ref = e.line_gp(x)
         mean, var = fast_predict(e.cache['lines'], x)
-    np.testing.assert_allclose(mean.numpy(), ref.mean.numpy(), rtol=1e-4, atol=1e-6)
+        from galapy.spectroscopy.neural import nn_predict
+        ref_mean = ref.mean + (nn_predict(e.cache['lines']['nn'], x)[0] if 'nn' in e.cache['lines'] else 0.0)
+    np.testing.assert_allclose(mean.numpy(), ref_mean.numpy(), rtol=1e-4, atol=1e-5)
     # fast_predict returns the variance of y = latent + likelihood noise, times the calibration scale s_k^2
     c = e.cache['lines']
     ref_var = ref.variance + (c['noise'][:, None] if 'noise' in c else 0.0)
@@ -187,12 +189,10 @@ def test_validate_emulator_runs_every_hii_check(hii_artifact, tmp_path):
     assert checks['Th.put']['status'] == 'INFO'
     assert set(checks['Th.put']['detail']['galaxies_per_s_one_galaxy_per_call']) == {'with_sigma', 'means_only'}
     assert checks['OOD']['detail']['in_domain_accepted'] and not checks['OOD']['detail']['not_rejected']
-    #======= END FIX
     skipped = ['Midnodes'] + ([] if torch.cuda.is_available() else ['GPU'])   # need --midnode-corpus / a GPU
     for c in skipped:
         assert checks[c]['status'] == 'SKIP' and checks[c]['detail']['reason']
     assert checks['Calibr.']['blocking'] and rep.with_suffix('.md').is_file()
-
 
 @pytest.mark.unit
 def test_predict_batch_rejects_inputs_outside_the_training_domain(hii_artifact):
@@ -217,6 +217,7 @@ def test_predict_batch_rejects_inputs_outside_the_training_domain(hii_artifact):
         with pytest.raises(ValueError, match='outside the training domain'):
             e.predict_batch(bad)
 
+
 @pytest.mark.unit
 def test_monotone_fraction_does_not_grade_steps_at_the_ratio_floor():
     from galapy.spectroscopy.utils.validate_emulator import _monotone_fraction
@@ -226,6 +227,101 @@ def test_monotone_fraction_does_not_grade_steps_at_the_ratio_floor():
     flagged = np.array([[False] * 4, [False, False, True, False]])               # the rise touches a floor point
     assert _monotone_fraction(ratio, err, -1, flagged) == 1.0
 
+
+@pytest.mark.unit
+def test_network_ensemble_is_out_of_fold_and_stacked_inference_matches():
+    from galapy.spectroscopy.neural import (train_nn_ensemble, build_mlp, cloud_folds, nn_cache, nn_predict,
+                                            nn_select_outputs)
+    rng = np.random.default_rng(0)
+    X = rng.uniform(-1, 1, (600, 3)).astype(np.float32)
+    Y = np.column_stack([np.sin(2 * X[:, 0]) + X[:, 1] ** 2, X[:, 2] * X[:, 0]]).astype(np.float32)
+    groups = np.repeat(np.arange(60), 10)
+    Xv = rng.uniform(-1, 1, (100, 3)).astype(np.float32)
+    Yv = np.column_stack([np.sin(2 * Xv[:, 0]) + Xv[:, 1] ** 2, Xv[:, 2] * Xv[:, 0]]).astype(np.float32)
+    nn = train_nn_ensemble(X, Y, groups, folds=3, width=16, depth=2, epochs=40, lr=1e-2, batch=64, seed=0,
+                           select=(Xv, Yv))
+    assert len(nn['states']) == 3 and nn['oof'].shape == Y.shape and nn['config']['folds'] == 3
+    fold = cloud_folds(groups, 3, 0)
+    assert all(len(set(fold[groups == g])) == 1 for g in range(60))            # a cloud in one fold
+    nets = []
+    for s in nn['states']:
+        net = build_mlp(3, 2, 16, 2)
+        net.load_state_dict(s)
+        nets.append(net.eval())
+    with torch.no_grad():
+        for j, net in enumerate(nets):                                         # out-of-fold = the network without it
+            np.testing.assert_allclose(nn['oof'][fold == j], net(torch.as_tensor(X[fold == j])).numpy(), rtol=1e-5,
+                                       atol=1e-6)
+        P = torch.stack([net(torch.as_tensor(Xv)) for net in nets])            # (K, n, d)
+        mean, var = nn_predict(nn_cache(nn), torch.as_tensor(Xv), with_var=True)
+    np.testing.assert_allclose(mean.numpy(), P.mean(0).T.numpy(), rtol=1e-5, atol=1e-6)
+    np.testing.assert_allclose(var.numpy(), P.var(0, unbiased=False).T.numpy(), rtol=1e-4, atol=1e-7)
+    assert np.sqrt(np.mean((mean.numpy().T - Yv) ** 2)) < 0.5 * Yv.std()       # the networks learned something
+    one = nn_select_outputs(nn, [1])
+    np.testing.assert_allclose(nn_predict(nn_cache(one), torch.as_tensor(Xv))[0].numpy(), mean.numpy()[1:],
+                               rtol=1e-5, atol=1e-6)
+
+
+@pytest.mark.unit
+def test_neural_artifact_keeps_networks_and_the_gate_set_keeps_the_targets(hii_artifact):
+    import json
+    from galapy.spectroscopy.hii_emulator import HIIEmulator
+    from galapy.spectroscopy.svgp import load_artifacts
+    from galapy.spectroscopy.utils.hii.train_emulator_hii import load_corpus
+    from galapy.spectroscopy.utils.validate_emulator import encode_targets
+    stem, corpus = hii_artifact
+    fam, _ex = load_artifacts([f'{stem}_{p}.pt' for p in ('lines', 'cont', 'grain', 'trans', 'scalars')])
+    assert all('nn' in f for f in fam.values())
+    e = HIIEmulator().load(stem)
+    assert set(e.neural) == set(e.cache) and all('nn' in c for c in e.cache.values())
+    meta = json.loads((stem.parent / 'emu.json').read_text())
+    h = meta['neural']['per_family']['lines']
+    assert {'rmse_z_te_networks', 'rmse_z_te_networks_gp', 'explained_te_networks_gp'} <= set(h)
+    # the frozen gate set holds the targets (the neural predicts them), not the residuals of the GP
+    hold = json.loads(open(f'{stem}_holdout.json').read())
+    X, Y, m = load_corpus(corpus)
+    te = np.isin(m['keys'], hold['keys'])
+    z = np.load(f'{stem}_gate_set_frozen.npz')
+    k = list(z['families']).index('lines')
+    start = int(np.sum(z['widths'][:k]))
+    lines_z = encode_targets(e.prep['lines'], Y['lines'][te], e.log_scale('lines', X[te]))[z['idx_primary']]
+    np.testing.assert_allclose(z['Y_gp'][:, start:start + lines_z.shape[1]], lines_z, rtol=1e-5, atol=1e-5)
+    # the two uncertainties for the active learning
+    theta = np.array([[-2.0, 2.0, -0.5, 1.0, 0.4, 0.3, 0.5, np.log10(t), np.log10(0.004)] for t in TAUS])
+    u = e.latent_uncertainty(theta)
+    v_gp, v_nn = u['lines']
+    assert v_gp.shape == v_nn.shape == (8, 4) and np.all(v_gp > 0) and np.all(v_nn >= 0) and np.any(v_nn > 0)
+
+
+@pytest.mark.unit
+def test_no_neural_trains_the_svgp_alone(tmp_path):
+    import json
+    from galapy.spectroscopy.utils.hii import train_emulator_hii as T
+    from galapy.spectroscopy.hii_emulator import HIIEmulator
+    corpus = write_hii_corpus(tmp_path / 'c.h5')
+    argv = ['train', '--corpus', str(corpus), '--out', str(tmp_path / 'e.pt'), '--meta', str(tmp_path / 'e.json'),
+            '--inducing', '8', '--inducing-lines', '8', '--epochs', '1', '--batch', '48', '--device', 'cpu',
+            '--no-neural']
+    old, sys.argv = sys.argv, argv
+    try:
+        T.main()
+    finally:
+        sys.argv = old
+    e = HIIEmulator().load(tmp_path / 'e')
+    assert e.neural == {} and not any('nn' in c for c in e.cache.values())
+    assert json.loads((tmp_path / 'e.json').read_text())['neural'] is None
+    theta = np.array([[-2.0, 2.0, -0.5, 1.0, 0.4, 0.3, 0.5, np.log10(t), np.log10(0.004)] for t in TAUS])
+    assert e.predict_batch(theta)['lines_emergent'][0].shape == (8, 4)
+
+@pytest.mark.unit
+def test_inducing_points_default_to_fewer_with_the_networks():
+    import galapy.internal.emulators as EMUL
+    from galapy.spectroscopy.utils.hii.train_emulator_hii import resolve_inducing
+    assert resolve_inducing(None, None, True) == (EMUL.NN_GP_INDUCING, EMUL.NN_GP_INDUCING)
+    assert resolve_inducing(None, None, False) == (512, 512)
+    assert resolve_inducing(64, None, True) == (64, EMUL.NN_GP_INDUCING)
+    assert resolve_inducing(None, 512, True) == (EMUL.NN_GP_INDUCING, 512)
+    assert EMUL.NN_GP_INDUCING < 512
 
 @pytest.mark.unit
 def test_acceptance_gates_read_the_frozen_holdout(hii_artifact):
