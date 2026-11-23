@@ -118,13 +118,9 @@ def test_predict_standardises_the_input_and_matches_gpytorch(hii_artifact):
     with torch.no_grad(), gpytorch.settings.fast_pred_var(False):
         ref = e.line_gp(x)
         mean, var = fast_predict(e.cache['lines'], x)
-        #====== FIX
-        # fix 37: a neural family adds the mean of its networks to the GP (which predicts the residual)
-        # was: np.testing.assert_allclose(mean.numpy(), ref.mean.numpy(), rtol=1e-4, atol=1e-6)
         from galapy.spectroscopy.neural import nn_predict
         ref_mean = ref.mean + (nn_predict(e.cache['lines']['nn'], x)[0] if 'nn' in e.cache['lines'] else 0.0)
     np.testing.assert_allclose(mean.numpy(), ref_mean.numpy(), rtol=1e-4, atol=1e-5)
-    #======= END FIX
     # fast_predict returns the variance of y = latent + likelihood noise, times the calibration scale s_k^2
     c = e.cache['lines']
     ref_var = ref.variance + (c['noise'][:, None] if 'noise' in c else 0.0)
@@ -188,24 +184,16 @@ def test_validate_emulator_runs_every_hii_check(hii_artifact, tmp_path):
             '--tp-threads', '1', '--tp-batches', '8', '--tp-min-time', '0.05'])   # small throughput grid
     checks = json.loads(rep.read_text())['gates']
     assert {c for c, v in V.CHECKS.items() if v[1] == 'hii'} == set(checks)
-    #====== FIX
-    # fix 35: Th.put only reports (INFO), with and without sigma
-    # was: assert all(v['status'] in ('PASS', 'FAIL', 'SKIP') for v in checks.values()), \
     assert all(v['status'] in ('PASS', 'FAIL', 'SKIP', 'INFO') for v in checks.values()), \
         {k: v['detail'] for k, v in checks.items() if v['status'] == 'ERROR'}
     assert checks['Th.put']['status'] == 'INFO'
     assert set(checks['Th.put']['detail']['galaxies_per_s_one_galaxy_per_call']) == {'with_sigma', 'means_only'}
-    # fix 32: the out-of-domain probes are rejected by predict_batch
     assert checks['OOD']['detail']['in_domain_accepted'] and not checks['OOD']['detail']['not_rejected']
-    #======= END FIX
     skipped = ['Midnodes'] + ([] if torch.cuda.is_available() else ['GPU'])   # need --midnode-corpus / a GPU
     for c in skipped:
         assert checks[c]['status'] == 'SKIP' and checks[c]['detail']['reason']
     assert checks['Calibr.']['blocking'] and rep.with_suffix('.md').is_file()
 
-
-#====== FIX
-# fix 32: the artifact stores the training domain and predict_batch rejects inputs outside it
 @pytest.mark.unit
 def test_predict_batch_rejects_inputs_outside_the_training_domain(hii_artifact):
     import json
@@ -230,7 +218,6 @@ def test_predict_batch_rejects_inputs_outside_the_training_domain(hii_artifact):
             e.predict_batch(bad)
 
 
-# fix 28: in the ARD scans a step that touches a line at the ratio floor is not graded
 @pytest.mark.unit
 def test_monotone_fraction_does_not_grade_steps_at_the_ratio_floor():
     from galapy.spectroscopy.utils.validate_emulator import _monotone_fraction
@@ -239,11 +226,8 @@ def test_monotone_fraction_does_not_grade_steps_at_the_ratio_floor():
     assert _monotone_fraction(ratio, err, -1) == 0.5
     flagged = np.array([[False] * 4, [False, False, True, False]])               # the rise touches a floor point
     assert _monotone_fraction(ratio, err, -1, flagged) == 1.0
-#======= END FIX
 
 
-#====== FIX
-# fix 37: neural emulator (network ensemble for the mean, SVGP on the out-of-fold residuals)
 @pytest.mark.unit
 def test_network_ensemble_is_out_of_fold_and_stacked_inference_matches():
     from galapy.spectroscopy.neural import (train_nn_ensemble, build_mlp, cloud_folds, nn_cache, nn_predict,
@@ -329,11 +313,6 @@ def test_no_neural_trains_the_svgp_alone(tmp_path):
     theta = np.array([[-2.0, 2.0, -0.5, 1.0, 0.4, 0.3, 0.5, np.log10(t), np.log10(0.004)] for t in TAUS])
     assert e.predict_batch(theta)['lines_emergent'][0].shape == (8, 4)
 
-#======= END FIX
-
-
-#====== FIX
-# fix 38: fewer inducing points for the GP of the residuals, explicit values kept
 @pytest.mark.unit
 def test_inducing_points_default_to_fewer_with_the_networks():
     import galapy.internal.emulators as EMUL
@@ -343,8 +322,6 @@ def test_inducing_points_default_to_fewer_with_the_networks():
     assert resolve_inducing(64, None, True) == (64, EMUL.NN_GP_INDUCING)
     assert resolve_inducing(None, 512, True) == (EMUL.NN_GP_INDUCING, 512)
     assert EMUL.NN_GP_INDUCING < 512
-#======= END FIX
-
 
 @pytest.mark.unit
 def test_acceptance_gates_read_the_frozen_holdout(hii_artifact):
