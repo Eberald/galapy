@@ -7,10 +7,7 @@ import torch
 import gpytorch
 from gpytorch.models import ApproximateGP
 from gpytorch.variational import (CholeskyVariationalDistribution, VariationalStrategy)
-#====== FIX
-# fix 37: mean of the network ensemble of the neural families
 from galapy.spectroscopy.neural import nn_predict
-#======= END FIX
 
 ################# SVGP CLASS #################
 class BatchedSVGPS(ApproximateGP):
@@ -289,11 +286,9 @@ def fast_predict(cache, x, with_var=True):
     # linear part of the prior mean, w . x
     if 'w' in cache:
         mean = mean + cache['w'] @ x.T
-    #====== FIX
-    # fix 37: neural family: the GP predicts the residual of the networks, + the mean of the K networks
+    # neural family: the GP predicts the residual of the networks, + the mean of the K networks
     if 'nn' in cache:
         mean = mean + nn_predict(cache['nn'], x)[0]
-    #======= END FIX
     if not with_var:
         return mean, None # case only mean, not variance
 
