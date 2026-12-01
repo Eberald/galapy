@@ -1251,15 +1251,30 @@ def main():
         # so every score of train_family, of the PC removal and of the sigma calibration is the one of the neural (rmse_z, coverage);
         # the original targets are kept for the gate set and for the explained variance of the neural.
         nn, Yz_orig, Yz_te_orig, Yz_cal_orig = None, Yz, Yz_te, Yz_cal
+
+        # loss weights of the networks: PCA variance of the components (EMUL.NN_LOSS_WEIGHTED), else equal
+        nn_w = lambda: (prep['pca']['score_sd'] ** 2 if prep['pca'] is not None
+                                                        and regime_of(fam)[0] in EMUL.NN_LOSS_WEIGHTED else None)
+
         if args.neural:
             nn, Yz, Yz_te, Yz_cal = fit_family_networks(
                 Xz[tr], Yz, np.array([k.split('_')[2] for k in np.asarray(meta['keys'])[tr]]), Xz[te], Yz_te,
-                Xz[cal], Yz_cal, settings=nn_settings(args), device=device, seed=args.seed,
-                ckpt=os.path.join(args.checkpoint_dir, f'{fam}_nn.pt') if args.checkpoint_dir else None)
-            c = nn['config']
+                Xz[cal], Yz_cal, settings=dict(nn_settings(args), epochs=nn_epochs_of[fam]), device=device,
+                seed=args.seed, ckpt = os.path.join(args.checkpoint_dir, f'{fam}_nn.pt') if args.checkpoint_dir else None,
+                loss_weights = nn_w())
+
+            cc = nn['config']
             tqdm.write(f"[hii-train] neural {fam}: {c['folds']} networks {c['depth']}x{c['width']}, {c['epochs']} epochs"
+                       f", stop on {c.get('early_stop')}, loss {c.get('loss')}"
                        + (" (resumed)" if c.get('resumed') else "") + f" | rmse_z out-of-fold {rms(Yz):.4f}, holdout "
                        f"{rms(Yz_te):.4f} (constant predictor {rms(Yz_te_orig):.4f}) | the GP learns the residuals")
+
+            if 'calib_ensemble' in c:
+                e = c['calib_ensemble']
+                tqdm.write(f"[hii-train] neural {fam}: calibration clouds, mse one network {e['mse_one_network']:.5f}"
+                            f" = mean of the networks {e['mse_ensemble']:.5f} + spread {e['spread']:.5f}"
+                            f" -> s_k expected ~{e['sigma_ratio']:.3f}")
+
         # epochs and evaluation period of the family (scaled for the experts)
         m, lik, hist, ep_t, te_hist, best_epoch = train_family(Xz[tr], Yz, M_fam, epochs_of[fam], args.batch_size, args.lr,
                                                    device, args.seed, test=(Xz[te], Yz_te), eval_every=eval_of[fam],

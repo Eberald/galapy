@@ -345,7 +345,7 @@ def nn_settings(args):
 
 
 def fit_family_networks(Xz_tr, Yz_tr, groups, Xz_te, Yz_te, Xz_cal=None, Yz_cal=None, settings=None, device='cpu',
-                        seed=42, ckpt=None):
+                        seed=42, ckpt=None, loss_weights=None):
     """
     Fits or resumes a neural-network ensemble for one family and computes residual
     targets for subsequent Gaussian-process modeling.
@@ -381,12 +381,16 @@ def fit_family_networks(Xz_tr, Yz_tr, groups, Xz_te, Yz_te, Xz_cal=None, Yz_cal=
         ckpt (str or None): Path to an ensemble checkpoint. An existing checkpoint is
             loaded and marked as resumed; otherwise, a newly trained ensemble is
             saved to this path when provided.
+        loss_weights (array-like or None): weight of every output in the loss of the networks (None = equal)
 
     Returns:
         tuple: A tuple containing the ensemble object, training residual targets,
             holdout residual targets, and calibration residual targets. The
             calibration residual targets are None when no calibration targets are
-            provided.
+            provided. With calibration targets, nn['config']['calib_ensemble'] holds, on the calibration
+            clouds (never seen by any network), the identity
+            mse of one network = mse of the mean of the networks + spread among them,
+            and sigma_ratio = sqrt(ensemble / one network): the GP learns on the residuals of one network
 
     Raises:
         OSError: If checkpoint loading, temporary checkpoint writing, or checkpoint
@@ -415,6 +419,13 @@ def fit_family_networks(Xz_tr, Yz_tr, groups, Xz_te, Yz_te, Xz_cal=None, Yz_cal=
     mean = lambda X: nn_predict(nnc, torch.as_tensor(np.asarray(X), dtype=torch.float32))[0].T.numpy().astype(
         np.float64)
     res_cal = None if Yz_cal is None else Yz_cal - mean(Xz_cal) # residual computation on the calibration cloud
+
+    if res_cal is not None and len(res_cal):
+        # one network vs mean of the networks on clouds no network has seen
+        spread = float(nn_predict(nnc, torch.as_tensor(np.asarray(Xz_cal), dtype=torch.float32), with_var=True)[1].mean())
+        ens = float(np.mean(np.square(res_cal)))
+        nn['config']['calib_ensemble'] = {'mse_one_network': ens + spread, 'mse_ensemble': ens, 'spread': spread,
+                                          'sigma_ratio': float(np.sqrt(ens / (ens + spread)))}
     # nn, 1 network that has not seen the cloud, mean networks on test, mean networks onf calibrations
     return nn, Yz_tr - nn['oof'], Yz_te - mean(Xz_te), res_cal
 
