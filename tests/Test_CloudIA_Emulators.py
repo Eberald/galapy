@@ -158,6 +158,7 @@ def test_holdout_split_is_by_cloud_stratified_and_deterministic():
 @pytest.mark.unit
 def test_training_holds_out_clouds_and_records_them(hii_artifact):
     import json
+    import galapy.internal.emulators as EMUL
     from galapy.spectroscopy.utils.hii.train_emulator_hii import load_corpus
     from galapy.spectroscopy.hii_emulator import HIIEmulator
     stem, corpus = hii_artifact
@@ -171,6 +172,11 @@ def test_training_holds_out_clouds_and_records_them(hii_artifact):
     assert {'epoch', 'rmse_z', 'cov68'} <= set(meta['holdout']['final']['lines'])
     z = np.load(f'{stem}_gate_set_frozen.npz')
     assert len(z['X']) == test.sum() and list(z['families']) == sorted(e.cache)
+    # the transmission is z-scored with its own sd floor, saved with the transform
+    tr = [f for f in e.prep if f.startswith('trans')]
+    assert tr and all(e.prep[f]['transform']['sd_floor'] == EMUL.TRANS_SD_FLOOR
+                and np.min(e.prep[f]['sd']) >= EMUL.TRANS_SD_FLOOR for f in tr)
+    assert meta['trans_sd_floor'] == EMUL.TRANS_SD_FLOOR
 
 
 @pytest.mark.unit
@@ -187,7 +193,16 @@ def test_validate_emulator_runs_every_hii_check(hii_artifact, tmp_path):
     assert all(v['status'] in ('PASS', 'FAIL', 'SKIP', 'INFO') for v in checks.values()), \
         {k: v['detail'] for k, v in checks.items() if v['status'] == 'ERROR'}
     assert checks['Th.put']['status'] == 'INFO'
-    assert set(checks['Th.put']['detail']['galaxies_per_s_one_galaxy_per_call']) == {'with_sigma', 'means_only'}
+    assert checks['Trans.']['status'] == 'INFO' and checks['Trans.']['detail']['n'] > 0
+    # the networks alone (predict_batch gp=False): accuracy next to networks + GP, and their throughput
+    assert checks['NN only']['status'] == 'INFO' and set(checks['NN only']['detail']) >= {'networks_and_gp', 'networks_only'}
+    # with the networks ARD grades the trends against CLOUDY, not the lengthscales of the GP of the residual
+    ard = checks['ARD']['detail']
+    if checks['ARD']['status'] != 'SKIP':
+        assert ard['criterion'] == 'trends against CLOUDY' and ard['trend_cloudy_vs_emulator']
+        assert 'F_star' in ard['sensitivity_dex_over_range'] and 'tau_SSP' not in ard['sensitivity_dex_over_range']
+
+    assert set(checks['Th.put']['detail']['galaxies_per_s_one_galaxy_per_call']) == {'with_sigma', 'means_only','networks_only'}
     assert checks['OOD']['detail']['in_domain_accepted'] and not checks['OOD']['detail']['not_rejected']
     skipped = ['Midnodes'] + ([] if torch.cuda.is_available() else ['GPU'])   # need --midnode-corpus / a GPU
     for c in skipped:
@@ -260,6 +275,50 @@ def test_network_ensemble_is_out_of_fold_and_stacked_inference_matches():
     one = nn_select_outputs(nn, [1])
     np.testing.assert_allclose(nn_predict(nn_cache(one), torch.as_tensor(Xv))[0].numpy(), mean.numpy()[1:],
                                rtol=1e-5, atol=1e-6)
+
+@pytest.mark.unit
+def test_network_stopping_loss_weights_and_one_network_vs_ensemble():
+    import galapy.internal.emulators as EMUL
+    from galapy.spectroscopy.neural import train_nn_ensemble, fit_family_networks, nn_cache, cloud_folds
+    from galapy.spectroscopy.utils.validate_emulator import cloud_bootstrap_ci
+    rng = np.random.default_rng(1)
+    X = rng.uniform(-1, 1, (600, 3)).astype(np.float32)
+    Y = np.column_stack([np.sin(2 * X[:, 0]) + X[:, 1] ** 2, 0.1 * X[:, 2] * X[:, 0]]).astype(np.float32)
+    groups = np.repeat(np.arange(60), 10)
+    kw = dict(folds=3, width=16, depth=2, epochs=20, lr=1e-2, batch=64, seed=0)
+    nn = train_nn_ensemble(X, Y, groups, **kw)
+    assert nn['config']['early_stop'] == EMUL.NN_EARLY_STOP == 'fold' and nn['config']['loss'] == 'equal'
+    assert len(nn['config']['stop_mse']) == 3 and all(np.isfinite(nn['config']['stop_mse']))   # fold = stopping set
+    # equal weights are the plain mean squared error, bit for bit
+    same = train_nn_ensemble(X, Y, groups, loss_weights=np.full(2, 7.0), **kw)
+    assert same['config']['loss'] == 'weighted'
+    assert all(torch.equal(a[n], b[n]) for a, b in zip(nn['states'], same['states']) for n in a)
+    # a weighted loss fits the heavy output better than an equal one
+    w = train_nn_ensemble(X, Y, groups, loss_weights=[1.0, 1e-4], **kw)
+    err = lambda e: float(np.mean((e['oof'][:, 0] - Y[:, 0]) ** 2))
+    assert err(w) < err(nn)
+    # calibration clouds: mse of one network = mse of the mean + spread, checked against the K networks one by one
+    Xc = rng.uniform(-1, 1, (200, 3)).astype(np.float32)
+    Yc = np.column_stack([np.sin(2 * Xc[:, 0]) + Xc[:, 1] ** 2, 0.1 * Xc[:, 2] * Xc[:, 0]]).astype(np.float32)
+    f, _, _, res_c = fit_family_networks(X, Y, groups, Xc, Yc, Xc, Yc, seed=0,
+                                         settings={k: v for k, v in kw.items() if k != 'seed'})
+    c = nn_cache(f)
+    h = torch.as_tensor(Xc).unsqueeze(0).expand(3, -1, -1)
+    for l, (Wl, bl) in enumerate(zip(c['W'], c['b'])):
+        h = torch.baddbmm(bl, h, Wl)
+        h = torch.nn.functional.silu(h) if l < len(c['W']) - 1 else h
+    one = float(np.mean((h.numpy() - Yc[None]) ** 2))
+    e = f['config']['calib_ensemble']
+    np.testing.assert_allclose(e['mse_one_network'], one, rtol=1e-4)
+    np.testing.assert_allclose(e['mse_ensemble'], np.mean(res_c ** 2), rtol=1e-6)
+    assert 0 < e['sigma_ratio'] < 1
+    # bootstrap over clouds: the interval holds the estimate and shrinks with more clouds
+    r = np.abs(rng.standard_normal((4800, 2)))
+    cl = np.repeat(np.arange(100), 48)
+    (a68, b68), (a95, b95) = cloud_bootstrap_ci(r, cl, np.random.default_rng(0))
+    assert a68 <= np.mean(r <= 1) <= b68 and a95 <= np.mean(r <= 1.96) <= b95 and b95 - a95 < 0.02
+    (_, _), (c95, d95) = cloud_bootstrap_ci(r[:480], cl[:480], np.random.default_rng(0))
+    assert d95 - c95 > b95 - a95
 
 
 @pytest.mark.unit
@@ -440,6 +499,13 @@ def test_pca_on_a_subset_keeps_the_statistics_of_every_row(monkeypatch):
     np.testing.assert_allclose(mu, ytil.mean(0), rtol=1e-12)
     np.testing.assert_allclose(sd, np.maximum(ytil.std(0), EMUL.SD_FLOOR), rtol=1e-12)
     assert n_fit == 60 and k <= 4
+    # a transform with its own sd floor (the transmission) replaces EMUL.SD_FLOOR
+    tt = {'kind': 'tau', 'tau_min': 1e-3, 'tau_max': 23.0, 'sd_floor': 0.3}
+    Tm = np.clip(Y / Y.max(), 1e-12, 1.0)
+    Tm[:, 0] = 1.0 - 1e-5 * rng.random(60)  # transparent cell: tau at tau_min in every model
+    sd_t = T.pca_rank(Tm, transform=tt, fit_max=0)[2]
+    sd_0 = T.pca_rank(Tm, transform={k: v for k, v in tt.items() if k != 'sd_floor'}, fit_max=0)[2]
+    assert sd_t[0] == 0.3 and sd_0[0] == EMUL.SD_FLOOR and sd_t.min() >= 0.3
     # all rows: the scores are those of the PCA of the whole z-scored matrix, whitened
     Yz, prep = T.preprocess_targets(Y, True, k_granted=3, fit_max=0)
     z = (ytil - mu) / sd
@@ -553,16 +619,13 @@ def test_regime_blend_weights_mixture_sigma_and_lyc_splice():
     blend_regimes(one, W, wave)
     assert one['trans'][0] is mT
 
-
-@pytest.fixture(scope='module')
-def hii_artifact_regimes(tmp_path_factory):
+def _train_regimes(d, extra=()):
     from galapy.spectroscopy.utils.hii import train_emulator_hii as T
     import galapy.internal.emulators as EMUL
-    d = tmp_path_factory.mktemp('hii_reg')
     corpus = write_hii_corpus(d / 'hii_grid.h5', reps=3, opaque_frac=0.4)
     argv = ['train', '--corpus', str(corpus), '--out', str(d / 'emu.pt'), '--meta', str(d / 'emu.json'),
             '--inducing', '8', '--inducing-lines', '8', '--epochs', '2', '--batch', '48', '--device', 'cpu',
-            '--checkpoint-dir', str(d / 'ckpt')]
+            '--checkpoint-dir', str(d / 'ckpt'), *extra]
     old, sys.argv, old_min = sys.argv, argv, EMUL.REGIME_MIN_MODELS
     EMUL.REGIME_MIN_MODELS = 10
     try:
@@ -571,10 +634,49 @@ def hii_artifact_regimes(tmp_path_factory):
         sys.argv, EMUL.REGIME_MIN_MODELS = old, old_min
     return d / 'emu', corpus
 
+@pytest.fixture(scope='module')
+def hii_artifact_regimes(tmp_path_factory):
+    # SVGP alone: experts of trans and lyc (EMUL.REGIME_FAMS), trans z-scored with EMUL.SD_FLOOR
+    return _train_regimes(tmp_path_factory.mktemp('hii_reg'), ('--no-neural',))
+
+
+@pytest.mark.unit
+def test_networks_train_one_trans_family_and_the_lyc_experts(tmp_path):
+    import json
+    import galapy.internal.emulators as EMUL
+    from galapy.spectroscopy.hii_emulator import HIIEmulator
+    stem, _ = _train_regimes(tmp_path)
+    files = {p: (stem.parent / f'emu_{p}.pt').is_file() for p in ('trans', 'trans_opaque', 'trans_thin', 'lyc')}
+    assert files == {'trans': True, 'trans_opaque': False, 'trans_thin': False, 'lyc': True}
+    e = HIIEmulator().load(stem)
+    assert {'trans', 'lyc_opaque', 'lyc_thin'} <= set(e.cache) and not {'trans_opaque', 'trans_thin'} & set(e.cache)
+    assert e.prep['trans']['transform']['sd_floor'] == EMUL.TRANS_SD_FLOOR
+    assert e.neural['trans']['loss'] == 'weighted' and e.neural['lyc_opaque']['loss'] == 'equal'
+    # the networks of the experts make the optimizer steps of the full training (EMUL.REGIME_EQUAL_STEPS)
+    meta = json.loads((stem.parent / 'emu.json').read_text())
+    n_ep = meta['nn_epochs_per_family']
+    assert n_ep['trans'] == EMUL.NN_EPOCHS and n_ep['lyc_opaque'] > n_ep['lyc_thin'] > EMUL.NN_EPOCHS
+    assert e.neural['lyc_opaque']['epochs'] == n_ep['lyc_opaque']
+    th = np.tile(np.array([-2.5, 2.0, -0.5, 3.0, 0.5, 0.0, 0.5, np.log10(2e6), np.log10(4e-3)]), (3, 1))
+    th[:, 5] = [0.01, 0.045, 0.6]
+    T, sT = e.predict_batch(th)['transmission']
+    assert T.shape == (3, 60) and np.all((T > 0) & (T <= 1)) and np.all(sT >= 0)
+    # networks alone (gp=False): the mean of the networks of every family, no GP, no sigma, same constraints
+    from galapy.spectroscopy.svgp import fast_predict
+    from galapy.spectroscopy.neural import nn_predict
+    out_nn = e.predict_batch(th, gp=False)
+    T_nn, sT_nn = out_nn['transmission']
+    assert sT_nn is None and out_nn['lines_emergent'][1] is None and np.all((T_nn > 0) & (T_nn <= 1))
+    x = e.standardize(th)
+    for f, c in e.cache.items():
+        m, v = fast_predict(c, x, gp=False)
+        assert v is None and torch.equal(m, nn_predict(c['nn'], x)[0])
+
 
 @pytest.mark.unit
 def test_regime_experts_train_save_and_predict(hii_artifact_regimes):
     import json
+    import galapy.internal.emulators as EMUL
     import galapy.internal.constants as CONST
     from galapy.spectroscopy.hii_emulator import HIIEmulator, regime_weight
     from galapy.spectroscopy.svgp import fast_predict, decode
@@ -587,6 +689,8 @@ def test_regime_experts_train_save_and_predict(hii_artifact_regimes):
     assert meta['epochs_per_family']['trans_opaque'] > meta['epochs_per_family']['trans_thin']   # equal steps
     e = HIIEmulator().load(stem)
     assert {'trans_opaque', 'trans_thin', 'lyc_opaque', 'lyc_thin'} <= set(e.cache) and 'trans' not in e.cache
+    # SVGP alone: transform and manifest of before (no sd_floor key: pca_rank takes EMUL.SD_FLOOR)
+    assert e.neural == {} and 'sd_floor' not in e.prep['trans_opaque']['transform']
     th = np.tile(np.array([-2.5, 2.0, -0.5, 3.0, 0.5, 0.0, 0.5, np.log10(2e6), np.log10(4e-3)]), (3, 1))
     th[:, 5] = [0.01, 0.045, 0.6]                                                  # opaque, band, thin
     out = e.predict_batch(th)
@@ -614,6 +718,10 @@ def test_regime_experts_train_save_and_predict(hii_artifact_regimes):
         for u, v in zip(out[k], out_all[k]):
             assert np.allclose(u, v, rtol=1e-5)
 
+    # SVGP alone: there are no networks to use alone
+    with pytest.raises(ValueError, match='gp=False'):
+        e.predict_batch(th, gp=False)
+
 
 @pytest.mark.unit
 def test_regime_experts_validate_context(hii_artifact_regimes):
@@ -629,10 +737,12 @@ def test_regime_experts_validate_context(hii_artifact_regimes):
     T, sT = ctx.phys('trans')
     C, _ = ctx.phys('cont')
     assert T.shape == ctx.Y['trans'].shape and C.shape == ctx.Y['cont'].shape
-    for f in ('trans_opaque', 'trans_thin', 'lyc_opaque', 'lyc_thin'):                # targets of the base family
+    for f in ('trans_opaque', 'trans_thin', 'lyc_opaque', 'lyc_thin'):  # targets of the base family
         assert ctx.Yz[f].shape == ctx.mu[f].shape
-    st, _ = V.calibration(ctx)                                                      # rows of each regime only
+    st, _ = V.calibration(ctx)                              # rows of each regime only
     assert st in (V.PASS, V.FAIL, V.SKIP)
+    st, det = V.ard(ctx)                                   # SVGP alone: the lengthscale criterion, trends only reported
+    assert st == V.SKIP or (det['criterion'] == 'ARD lengthscales' and 'trend_cloudy_vs_emulator' in det)
 
 @pytest.mark.unit
 def test_train_family_checkpoint_resume(tmp_path):
@@ -693,3 +803,37 @@ def test_artifact_carries_the_tilt_map_of_its_corpus(hii_artifact):
     assert set(ref) == {'a', 'b', 'rms_dex', 'n'} and ref['n'] > 0
     assert HIIEmulator().load(stem).tilt_from_tfuv == ref
     assert json.loads(stem.with_suffix('.json').read_text())['tilt_from_tfuv'] == ref
+
+@pytest.mark.unit
+def test_ard_trends_and_sensitivity_of_the_line_ratios(monkeypatch):
+    import types
+    import galapy.internal.emulators as EMUL
+    from galapy.spectroscopy.utils import validate_emulator as V
+    from galapy.spectroscopy.utils.validate_grid import LineCatalogue
+    table = {**EMUL.CRITICAL_HII, **EMUL.SCAN_HII}
+    names = sorted({n for a, b in V.TREND_RATIOS.values() for n in a + b})
+    rng = np.random.default_rng(0)
+    X = rng.uniform(0.0, 2.0, size=(400, 3))
+    slope = rng.normal(size=(len(names), 3))           # log10 of every line linear in the inputs (dex per unit)
+
+    def lines(X, bias=0.0):
+        S = slope.copy()
+        S[names.index('OI_6300'), 1] += bias            # emulated [O I]: wrong trend along the 2nd input
+        return 10.0 ** (X @ S.T)
+    emu = types.SimpleNamespace(input_keys=['a', 'b', 'c'], prep={'lines': {'ratio': None}})
+    ctx = types.SimpleNamespace(emu=emu, X=X, Y={'lines': lines(X)}, args=types.SimpleNamespace(seed=0),
+                                lines=lambda: LineCatalogue([table[n][0] for n in names], [table[n][1] for n in names]),
+                                phys=lambda fam: (lines(X, 1.0), None))
+    monkeypatch.setattr(V, 'predict_gp', lambda e, X, chunk=0: ({'lines': X}, {'lines': X}))
+    monkeypatch.setattr(V, 'physical', lambda e, fam, mu, var, X=None: (lines(mu, 1.0), None))
+    lo, hi = X.min(0), X.max(0)
+    tr, used = V._trends(ctx, lo, hi)
+    assert set(tr) == set(V.TREND_RATIOS) and all(n == 400 for n in used.values())
+    ratio = lambda a, b: sum(slope[names.index(n)] for n in a) / len(a) - sum(slope[names.index(n)] for n in b) / len(b)
+    b_ni = ratio(*V.TREND_RATIOS['NII/Ha']) * (hi - lo)      # one line over one line: exact linear trend
+    np.testing.assert_allclose([tr['NII/Ha'][k][0] for k in 'abc'], b_ni, atol=1e-3)
+    np.testing.assert_allclose([tr['NII/Ha'][k][1] for k in 'abc'], b_ni, atol=1e-3)
+    off = V._trends_off(tr, (0.05, 0.10))                    # the biased [O I] trend, and only it
+    assert list(off) == ['OI/Ha b'] and abs(off['OI/Ha b'][1] - off['OI/Ha b'][0] - 1.0 * (hi[1] - lo[1])) < 1e-3
+    sens = V._sensitivity(ctx, lo, hi)
+    np.testing.assert_allclose([sens[k]['NII/Ha'] for k in 'abc'], np.abs(b_ni), rtol=1e-3)
