@@ -1,9 +1,9 @@
 # Author: Enrico Veraldi
 # CloudIA — docs
 #
-# $  mkdocs serve -f mkdocs.yml -a localhost:9000       # local preview
-# $  mkdocs build -f galapy/CloudIA/mkdocs.yml      # static build in site/
-# $  mkdocs gh-deploy -f galapy/CloudIA/mkdocs.yml     # publication in github pages
+# $  mkdocs serve -f galapy/spectroscopy/docs/mkdocs.yml -a localhost:9000   # local preview
+# $  mkdocs build -f galapy/spectroscopy/docs/mkdocs.yml      # static build in site/
+# $  mkdocs gh-deploy -f galapy/spectroscopy/docs/mkdocs.yml  # publication in github pages
 
 site_name: "CloudIA — The spectroscopic module for GalaPy"
 site_description: "The CLOUDY based spectroscopic module for GalaPy, via Machine Learning technique and AI enanched."

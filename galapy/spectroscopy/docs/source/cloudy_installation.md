@@ -57,7 +57,8 @@ If you set the variable by hand, keep it.
 ### Shell Persistence
 
 During an interactive compilation, the installer will prompt to make these variables permanent. 
-If approved, it appends a configuration block to your shell profile (`~/.bashrc` or `~/.zshrc`):
+If approved, it writes a configuration block to your shell profile (`~/.bashrc` or `~/.zshrc`), replacing the one of a
+previous installation if present:
 
 ```bash
 # >>> CloudIA CLOUDY environment >>>

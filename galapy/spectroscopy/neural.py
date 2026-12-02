@@ -405,7 +405,7 @@ def fit_family_networks(Xz_tr, Yz_tr, groups, Xz_te, Yz_te, Xz_cal=None, Yz_cal=
         tuple: A tuple containing the ensemble object, training residual targets,
             holdout residual targets, and calibration residual targets. The
             calibration residual targets are None when no calibration targets are
-            provided. With calibration targets, nn['config']['calib_ensemble'] holds, on the calibration
+            provided. With calibration targets, `nn['config']['calib_ensemble']` holds, on the calibration
             clouds (never seen by any network), the identity
             mse of one network = mse of the mean of the networks + spread among them,
             and sigma_ratio = sqrt(ensemble / one network): the GP learns on the residuals of one network

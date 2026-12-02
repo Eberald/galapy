@@ -45,6 +45,10 @@ usage: galapy-merge-h5 [-h] [--hii | --pdr] [--frags FRAGS] [--out OUT] [--cloud
 | `--cloudy-version` | `CLOUDY_VERSION` | CLOUDY version recorded in the corpus metadata. <br> Default: `C25.00`. |
 | `--ssp-lib` | `SSP_LIB` | SSP library recorded in the corpus metadata. <br> Default: `parsec22.NT`. |
 
+!!! warning
+    `--pdr` only sets the default paths. There is no PDR parser yet, and the merge shares the root datasets of the HII
+    fragments (`CLOUDY.Root_Shared_HII`) for both sectors.
+
 A sector flag is optional: without it, both `--frags` and `--out` must be given explicitly. With it, either path
 can still be overridden.
 

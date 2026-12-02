@@ -1,20 +1,22 @@
 # HII region: training the emulator
 
 CloudIA implements the module `utils/hii/train_emulator_hii.py`, run by the console script `galapy-train-hii`, to
-train the **HII emulator**: a set of Sparse Variational Gaussian Processes (SVGPs) that replace CLOUDY inside a
-fit. Given the 9 inputs of an HII model, the emulator returns, per solar mass of SSP formed, the emergent lines,
-the nebular and grain continua, the transmission, the dust mass, the FUV terms and the energy fractions of the
-incident SED, each with its predictive uncertainty, which depends on the input (see *Calibration of the sigma*).
-The transmission and the ionizing continuum are emulated by two **regime experts**, for optically thick and thin
-clouds, blended in $f_{\rm esc}$. The decoded outputs obey three physical constraints by
-construction: $0 < T \le 1$, grain emission $\le$ nebular continuum, and no flux where CLOUDY has none below the
-Lyman limit.
+train the **HII emulator**, which replaces CLOUDY inside a fit: for every output family an ensemble of neural networks
+predicts the mean and a Sparse Variational Gaussian Process (SVGP) models its residual and gives the sigma (with
+`--no-neural`, the SVGP alone). Given the 9 inputs of an HII model, the emulator returns, per solar mass of SSP
+formed, the emergent lines, the nebular and grain continua, the transmission, the dust mass, the FUV terms and the
+energy fractions of the incident SED, each with its predictive uncertainty, which depends on the input (see
+*Calibration of the sigma*). The ionizing continuum (with `--no-neural` the transmission too) is emulated by two
+**regime experts**, for optically thick and thin clouds, blended in $f_{\rm esc}$. The decoded outputs obey three
+physical constraints by construction: $0 < T \le 1$, grain emission $\le$ nebular continuum, and no flux where CLOUDY
+has none below the Lyman limit.
 
-Three more modules complete the emulator:
+Four more modules complete the emulator:
 
 | Module | Role |
 | :--- | :--- |
 | `svgp.py` | The SVGP model shared by the HII and PDR sectors, its closed-form prediction and the decoding to physical units. |
+| `neural.py` | The neural networks shared by the HII and PDR sectors: training on folds of clouds, residuals for the SVGP, prediction. |
 | `hii_emulator.py` | `HIIEmulator`, the inference class: it loads the artifacts and predicts batches of models. |
 | `utils/validate_emulator.py` | `galapy-validate-emul`, the validation of a trained emulator on its holdout. |
 
@@ -59,26 +61,27 @@ The emulator is trained on the *measured* escape fraction, not on the target of 
 it from the transmitted continuum, and it is the quantity a fit constrains.
 
 **SED descriptors.** When the corpus stores the incident SED of the nodes (`incident/sed_per_Msun`), three
-descriptors of the ionizing spectrum of the SSP node are appended to the inputs of the GP
+descriptors of the ionizing spectrum of the SSP node are appended to the inputs of the networks and of the GP
 (`EMUL.SED_INPUT_KEYS_HII`, `hii_emulator.sed_features`): $\log_{10} Q_{H,\rm unit}$,
 $\log_{10} Q({\rm He^0})/Q({\rm H})$ and $\log_{10} Q({\rm He^+})/Q({\rm H})$, looked up like $Q_H$ (nearest
 node in `tau_SSP`, linear in `Z_star`). They give the kernel the hardness of the incident spectrum, which
 `tau_SSP` and `Z_star` carry only through a table the kernel cannot see. The GP then has 12 inputs;
 `--no-sed-inputs` switches them off, and artifacts trained without them still load.
 
-The outputs are split into **families**, `EMUL.FAMILIES_HII`, each trained as one batch of independent SVGPs. With
-the regime experts (`EMUL.REGIME_EXPERTS = True`, the default) there are 11 of them: `trans` is replaced by its two
-experts `trans_opaque` and `trans_thin`, and the ionizing continuum gets the family `lyc` with its two experts
-see *Regime experts* below). `EMUL.FAMILIES_HII_SINGLE` is the list without experts (8 families). With the
-networks (section *6-bis*) only `lyc` is split: `EMUL.FAMILIES_HII_NEURAL` has 10 families, with a single `trans`;
-`--no-neural` keeps `EMUL.FAMILIES_HII`.
+The outputs are split into **families**, `EMUL.FAMILIES_HII`, each trained as one batch of independent SVGPs (on the
+residuals of its own networks, section *6-bis*). With the regime experts (`EMUL.REGIME_EXPERTS = True`, the default)
+there are 11 of them: `trans` is replaced by its two experts `trans_opaque` and `trans_thin`, and the ionizing
+continuum gets the family `lyc` with its two experts (see *Regime experts* below). `EMUL.FAMILIES_HII_SINGLE` is the
+list without experts (8 families). With the networks (the default) only `lyc` is split: `EMUL.FAMILIES_HII_NEURAL` has
+10 families, with a single `trans`; `--no-neural` keeps `EMUL.FAMILIES_HII`. Without `incident/sed_per_Msun` in the
+corpus there is no `energy` family.
 
 | Family | Corpus dataset | Outputs | Compression | Inducing points |
 | :--- | :--- | :--- | :--- | :--- |
 | `lines` | `lines_emergent/fluxes` | one per line of the list | none | `--inducing-lines` |
 | `cont` | `continuum/nebular_emission_per_Msun` | PCA components | PCA | `--inducing` |
 | `grain` | `continuum/grain_diag_per_Msun` | PCA components | PCA | `--inducing` |
-| `trans_opaque`, `trans_thin` | `continuum/transmission`, emulated as $\log_{10}\tau$, $\tau = -\ln T$, on the models of each regime (`trans` without experts and with the networks) | PCA components | PCA | `--inducing` |
+| `trans_opaque`, `trans_thin` | `continuum/transmission`, emulated as $\log_{10}\tau$, $\tau = -\ln T$, on the models of each regime (a single `trans` with the networks and without experts) | PCA components | PCA | `--inducing` |
 | `lyc_opaque`, `lyc_thin` | nebular continuum below the Lyman limit (911.76 Å), floored at $10^{-5}$ of the peak of the whole continuum, on the models of each regime | PCA components | PCA | `--inducing` |
 | `dust` | `dust_mass_per_Msun` | 1 | none | `--inducing-lines` |
 | `fuv_t` | `T_fuv_hii` | 1 | none | `--inducing-lines` |
@@ -89,7 +92,7 @@ networks (section *6-bis*) only `lyc` is split: `EMUL.FAMILIES_HII_NEURAL` has 1
 
 ## Command Line Interface (CLI)
 
-The command `galapy-train-hii` runs the whole training: split, preprocessing, SVGPs, calibration and artifacts.
+The command `galapy-train-hii` runs the whole training: split, preprocessing, networks, SVGPs, calibration and artifacts.
 
 ### Usage
 
@@ -104,7 +107,9 @@ usage: galapy-train-hii [-h] [--corpus CORPUS] [--out OUT] [--meta META] [--indu
                         [--holdout-seed HOLDOUT_SEED] [--eval-every EVAL_EVERY] [--calib-frac CALIB_FRAC]
                         [--calib-families CALIB_FAMILIES] [--calib-quantile CALIB_QUANTILE] [--no-sigma-x]
                         [--no-sed-inputs] [--pca-fit-max PCA_FIT_MAX] [--no-memory-check]
-                        [--device {auto,cpu,cuda}] [--checkpoint-dir CHECKPOINT_DIR]
+                        [--device {auto,cpu,cuda}] [--checkpoint-dir CHECKPOINT_DIR] [--no-neural]
+                        [--nn-folds NN_FOLDS] [--nn-width NN_WIDTH] [--nn-depth NN_DEPTH]
+                        [--nn-epochs NN_EPOCHS] [--nn-lr NN_LR] [--nn-batch NN_BATCH]
 ```
 
 ### Options
@@ -113,13 +118,13 @@ usage: galapy-train-hii [-h] [--corpus CORPUS] [--out OUT] [--meta META] [--indu
 | :--- | :--- | :--- |
 | `-h`, `--help` | None | Show help message and exit. |
 | `--corpus` | `CORPUS` | Merged HII corpus. <br> Default: `data/products/hii_grid.h5`. |
-| `--out` | `OUT` | Stem of the artifacts: writes `<stem>_{lines,cont,grain,scalars}.pt`, the transmission (`<stem>_trans.pt`, or `<stem>_trans_opaque.pt` and `<stem>_trans_thin.pt` with the experts), `<stem>_lyc.pt` with the experts, and the companion files. <br> Default: `data/emulators/hii.pt`. |
+| `--out` | `OUT` | Stem of the artifacts: writes `<stem>_{lines,cont,grain,scalars}.pt`, the transmission (`<stem>_trans.pt`; with `--no-neural` its two experts, `<stem>_trans_opaque.pt` and `<stem>_trans_thin.pt`), `<stem>_lyc.pt` with the two experts of the ionizing continuum, and the companion files. <br> Default: `data/emulators/hii.pt`. |
 | `--meta` | `META` | JSON manifest of the training. <br> Default: `data/emulators/hii_meta.json`. |
 | `--inducing` | `INDUCING` | Inducing points of the PCA families. <br> Default: `256` with the networks (`EMUL.NN_GP_INDUCING`, the GP models only their residual), `512` with `--no-neural`. |
 | `--inducing-lines` | `INDUCING_LINES` | Inducing points of the lines and of the scalars. <br> Default: `256` with the networks (`EMUL.NN_GP_INDUCING`), `512` with `--no-neural` (for the SVGP alone, on 45k models and 60 epochs, 512 lowered the median line error from 0.092 to 0.081 dex, at +5% prediction time with the means only and +25% with the sigma). |
 | `--var-target` | `VAR_TARGET` | Variance the PCA components must explain. <br> Default: `0.9999`. |
-| `--max-pca-components` | `MAX_PCA_COMPONENTS` | Total PCA components, shared among the PCA families. <br> Default: `100`. |
-| `--rel-floor` | `[FAM=]VALUE ...` | Floor before the $\log_{10}$, relative to the peak of each model; `FAM=VALUE` sets one family, a bare `VALUE` all of them, `0` disables it. The transmission ignores it: it is emulated as $\log_{10}\tau$, with $\tau$ clipped (`EMUL.TRANS_TAU_RANGE`). <br> Default: `lines=0 cont=1e-10 grain=1e-10 trans=1e-05` (`lines=1e-10` with `--line-targets absolute`). |
+| `--max-pca-components` | `MAX_PCA_COMPONENTS` | Maximum total of PCA components, shared in proportion within each group of families: those without experts, the opaque experts, the thin experts. <br> Default: `100`. |
+| `--rel-floor` | `[FAM=]VALUE ...` | Floor before the $\log_{10}$, relative to the peak of each model; `FAM=VALUE` sets one family, a bare `VALUE` all of them, `0` disables it. For the transmission it only enters the number of PCA components, counted on $\log_{10} T$: the targets are $\log_{10}\tau$, with $\tau$ clipped (`EMUL.TRANS_TAU_RANGE`). <br> Default: `lines=0 cont=1e-10 grain=1e-10 trans=1e-05` (`lines=1e-10` with `--line-targets absolute`). |
 | `--rel-floor-lyc` | `[FAM=]VALUE ...` | Relative floor that replaces `--rel-floor` below the Lyman limit (911.76 Å) for the families on the wavelength grid. <br> Default: `cont=1e-05 grain=0 trans=0`. |
 | `--line-targets` | `{ratio,absolute}` | Targets of the lines family: ratios to H$\beta$ (see below) or $\log_{10}$ of the fluxes. <br> Default: `ratio`. |
 | `--ratio-floor` | `RATIO_FLOOR` | Minimum of $L_i/L_{{\rm H}\beta}$ with `--line-targets ratio` (`0` disables it). <br> Default: `1e-05` (`EMUL.RATIO_FLOOR`). |
@@ -131,11 +136,11 @@ usage: galapy-train-hii [-h] [--corpus CORPUS] [--out OUT] [--meta META] [--indu
 | `--holdout-frac` | `HOLDOUT_FRAC` | Fraction of the **clouds** kept out as holdout. <br> Default: `0.1`. |
 | `--holdout-seed` | `HOLDOUT_SEED` | Seed of the holdout split (the calibration split uses `HOLDOUT_SEED + 1`). <br> Default: `42`. |
 | `--eval-every` | `EVAL_EVERY` | Epochs between two evaluations on the holdout and on the calibration clouds. <br> Default: `5`. |
-| `--calib-frac` | `CALIB_FRAC` | Fraction of **all** the clouds kept out of training, disjoint from the holdout, to calibrate the sigma; `0` disables the calibration. <br> Default: `0.05`. |
-| `--calib-families` | `CALIB_FAMILIES` | Comma-separated families whose sigma is calibrated; a base name (`trans`, `lyc`) means both its experts. <br> Default: all the families, `lines,cont,grain,trans_opaque,trans_thin,dust,fuv_t,fuv_n,energy,lyc_opaque,lyc_thin`. |
+| `--calib-frac` | `CALIB_FRAC` | Fraction of **all** the clouds kept out of training, disjoint from the holdout, to calibrate the sigma; `0` disables the calibration, the choice of the best epoch of the SVGP and the removal of the useless PCA components, which use the same clouds. <br> Default: `0.05`. |
+| `--calib-families` | `CALIB_FAMILIES` | Comma-separated families whose sigma is calibrated; a base name (`trans`, `lyc`) means both its experts, and the name of an expert means the single family when that family is not split. <br> Default: all the families, `lines,cont,grain,trans_opaque,trans_thin,dust,fuv_t,fuv_n,energy,lyc_opaque,lyc_thin`. |
 | `--calib-quantile` | `CALIB_QUANTILE` | Quantile $q$ of $\lvert r\rvert$ of the calibration estimator (`0.5` is the median estimator). <br> Default: `0.90`. |
 | `--no-sigma-x` | None | Do not fit the input-dependent sigma $g_k(x)$ on the calibration clouds: only the global scale $s_k$. <br> Default: fitted (`EMUL.SIGMA_X = True`). |
-| `--no-sed-inputs` | None | Do not append the SED descriptors of the node to the inputs of the GP. <br> Default: appended when the corpus has the incident SED. |
+| `--no-sed-inputs` | None | Do not append the SED descriptors of the node to the inputs of the networks and of the GP. <br> Default: appended when the corpus has the incident SED. |
 | `--no-neural` | None | Train the SVGP alone, without the network ensemble for the mean (section *6-bis*). <br> Default: neural (`EMUL.NEURAL = True`). |
 | `--nn-folds` | `NN_FOLDS` | Networks per family = folds of clouds of the out-of-fold residuals. <br> Default: `5`. |
 | `--nn-width` / `--nn-depth` | `NN_WIDTH` / `NN_DEPTH` | Units per hidden layer and hidden layers of every network. <br> Default: `256` / `4`. |
@@ -146,7 +151,13 @@ usage: galapy-train-hii [-h] [--corpus CORPUS] [--out OUT] [--meta META] [--indu
 | `--device` | `{auto,cpu,cuda}` | Device of the training; `auto` takes the GPU when available. <br> Default: `auto`. |
 | `--checkpoint-dir` | `CHECKPOINT_DIR` | Directory of the per-family checkpoints, written at every epoch. If it already holds checkpoints of the same training, the training resumes from them (see *Checkpoints* below); they are removed at the end of a complete run. <br> Default: none (no checkpoints). |
 
-**Memory.** `cont`, `grain` and `trans` (9244 wavelengths each) are kept in the dtype of the corpus (float32); their mean, sd and PC scores are computed by chunks of `EMUL.PCA_CHUNK` rows, and the PCA is fitted on at most `--pca-fit-max` models. Before reading the corpus the training estimates its peak memory (`estimate_train_memory`: the float32 families, plus the training rows of one family and `EMUL.MEM_PCA_COPIES` float64 copies of the rows of its PCA, plus `EMUL.MEM_OVERHEAD`) and stops with an error if it exceeds `EMUL.MEM_SAFETY` (85%) of the memory of the job (`available_memory`: the smallest of MemAvailable, the cgroup limit and `SLURM_MEM_PER_NODE`). On 430k models with the PCA on 100k the estimate requires a 160 GB node.
+**Memory.** `cont`, `grain` and `trans` (9244 wavelengths each) are kept in the dtype of the corpus (float32); their
+mean, sd and PC scores are computed by chunks of `EMUL.PCA_CHUNK` rows, and the PCA is fitted on at most
+`--pca-fit-max` models. Before reading the corpus the training estimates its peak memory (`estimate_train_memory`: the
+float32 families, plus the training rows of one family and `EMUL.MEM_PCA_COPIES` float64 copies of the rows of its
+PCA, or the frozen set of the holdout if it is larger, plus `EMUL.MEM_OVERHEAD`) and stops with an error if it exceeds
+`EMUL.MEM_SAFETY` (85%) of the memory of the job (`available_memory`: the smallest of MemAvailable, the cgroup limit
+and `SLURM_MEM_PER_NODE`). On 430k models with the PCA on 100k the estimate requires a 160 GB node.
 
 ### Examples
 
@@ -171,7 +182,8 @@ preprocessing, skips the families already finished and continues the current one
 galapy-train-hii --checkpoint-dir data/emulators/hii_ckpt
 ```
 
-On SLURM, `cloudia_train.slurm` does this with two chained jobs (`sbatch --dependency=afternotok:$JOB`).
+On SLURM, submit the same job script twice, the second with `sbatch --dependency=afternotok:$JOB`: it starts only if the
+first one did not complete.
 
 ---
 
@@ -193,7 +205,7 @@ it reads the input positions of the calibration set, never its targets.
 
 ### 2. The targets
 
-Every family is turned into well-scaled targets before the GP sees it:
+Every family is turned into well-scaled targets before the networks and the GP see it:
 
 $$
 \tilde y = \log_{10}\max\!\big(y + o,\ f\big), \qquad
@@ -222,15 +234,18 @@ $$
 T = e^{-\tau} \in (0, 1], \qquad \sigma_T = T\,\sigma_\tau .
 $$
 
-$\tau_{\max} = \ln 10^5$ is the old floor $T \ge 10^{-5}$ of an opaque cloud. $\tau_{\min} = 10^{-3}$ ($T \le 0.999$,
-the transparency tolerance of the `Energy` check) because the cells with $T > 0.99$ are noise in $\log\tau$: a PCA at
-`--var-target` would need 2064 components, so the transmission keeps the number of components of $\log_{10} T$.
-On the holdout, the cells with $|\Delta T| > 0.1$ went from 2.2% to 0.10% above 912 Å and from 3.1% to 0.23% below.
+$\tau_{\max} = \ln 10^{10}$ is $T \ge 10^{-10}$, zero for any use of an opaque cloud. $\tau_{\min} = 10^{-3}$
+($T \le 0.999$, the transparency tolerance of the `Energy` check) because the cells with $T > 0.99$ are noise in
+$\log\tau$: a PCA at `--var-target` would need 2064 components, so the transmission keeps the number of components of
+$\log_{10} T$ (with its relative floor, `--rel-floor trans`). On the holdout, the cells with $|\Delta T| > 0.1$ went
+from 2.2% to 0.10% above 912 Å and from 3.1% to 0.23% below.
 
-The three continua are then compressed with a PCA. The number of components of every family is the smallest
-that explains `--var-target` of the variance; when the total exceeds `--max-pca-components`, the budget is shared
-in proportion (`allocate_pca_budget`). The scores of each component are **whitened**, divided by their standard
-deviation, so that every GP starts at unit variance.
+The families on the wavelength grid (`cont`, `grain`, `trans` and `lyc`) are then compressed with a PCA. The number of
+components of every family is the smallest that explains `--var-target` of the variance; when the total exceeds
+`--max-pca-components`, the budget is shared in proportion (`allocate_pca_budget`), separately for the families
+without experts, the opaque and the thin experts, which are separate files and are not all evaluated together. The
+scores of each component are **whitened**, divided by their standard deviation, so that every GP starts at unit
+variance.
 
 ### 3. The lines in ratio form
 
@@ -344,15 +359,18 @@ the rest. All the outputs of a family are trained together, as one batch, by max
 Adam on mini-batches, with a cosine decay of the learning rate from `--lr` to 5% of it (`EMUL.LR_MIN_FACTOR`).
 Adam and not AdamW: the default weight decay of AdamW (0.01) shrinks every parameter of the GP towards 0 at each
 step (variational mean and Cholesky factor, inducing points, hyperparameters), which a GP has no reason for. The log reports, every `--eval-every` epochs, the score on the holdout in the GP space,
-with the latent variance (no likelihood noise), as the emulator predicts:
+with the predictive variance (latent plus likelihood noise), as the emulator predicts:
 
 ```text
 [hii-train] TE epoch  250/250  rmse_z 0.5087 (constant predictor 0.9894, good << it)  explained 73.6%  cov68 0.423 (calibrated 0.68)
 ```
 
 `rmse_z` is the RMSE over all the outputs of the family, the *constant predictor* is the RMSE of predicting the
-training mean ($z = 0$), and `explained` is $1 - {\rm MSE}/{\rm MSE}_{\rm const}$, an $R^2$ averaged over the
-outputs with equal weight. `cov68` is the fraction of holdout values within $1\sigma$, before the calibration.
+training mean ($z = 0$), and `explained` is $1 - {\rm MSE}/{\rm MSE}_{\rm const}$, an $R^2$ averaged over the outputs
+with equal weight. `cov68` is the fraction of holdout values within $1\sigma$, before the calibration. With the
+networks the targets of the SVGP are their residuals, so the *constant predictor* is the error of the networks alone
+and `explained` the fraction of their residual variance that the GP recovers: a value near 0 is expected, and the
+scores of networks + GP are printed at the end of the family (section *6-bis*).
 
 For the PCA families the whitening gives the same weight to the first component, which carries most of the
 spectrum, and to the last ones, which carry almost nothing and are close to noise. At the end of each PCA family
@@ -364,9 +382,10 @@ $$
 $$
 
 with $s_k$ the standard deviation of the scores of component $k$. Since the components are orthonormal, it is the
-fraction of the spectral variance (within the retained components) that the emulator reproduces. On the HII
-pilot, the poorly predicted last components of the nebular continuum pull the equal-weight score down to 73%,
-while they carry almost none of the spectrum:
+fraction of the spectral variance (within the retained components) that the emulator reproduces. With the networks
+both refer to their residual, as in the log above. On the HII pilot, with the SVGP alone, the poorly predicted last
+components of the nebular continuum pull the equal-weight score down to 73%, while they carry almost none of the
+spectrum:
 
 ```text
 [hii-train] holdout per PC, cont: rmse_z (constant predictor ~1), explained, share of the spectral variance carried by the PC
@@ -379,19 +398,21 @@ while they carry almost none of the spectrum:
 
 **Checkpoints.** With `--checkpoint-dir`, every family writes at the end of each epoch a checkpoint
 `<dir>/<family>.pt` (model, likelihood, optimizer, schedule, best state, histories, random state), to a temporary file
-then renamed, so that a kill during the write leaves the previous checkpoint intact. A training started again with
-the same settings recomputes the preprocessing (deterministic), skips the families already finished and continues the
+then renamed, so that a kill during the write leaves the previous checkpoint intact. A training started again with the
+same settings recomputes the preprocessing (deterministic), skips the families already finished and continues the
 current one from its last epoch, with the same result as an uninterrupted run. A fingerprint (number of models and
 outputs, $M$, epochs, batch, sums of the targets) stops a resume on other data or settings: the checkpoint is then
-ignored. The checkpoints are removed at the end of a complete training.
+ignored. The checkpoint of the networks (`<fam>_nn.pt`, section *6-bis*) has no fingerprint and is always reused:
+start from an empty directory when the data, the split or the `--nn-*` settings change. The checkpoints are removed at
+the end of a complete training.
 
-Every `--eval-every` epochs the training also scores the family on the calibration clouds and keeps a copy of the
-best state; at the end the family goes back to it (`best checkpoint on the calibration clouds: epoch ...`). Then,
-in the PCA families, the components that the GP does not predict better than their mean on the calibration clouds
-(explained $\le 0$, `EMUL.PC_MIN_EXPLAINED`) are removed (`drop_pcs`): their variance, with the variance of the
-components the PCA left out, becomes a residual variance per wavelength that the decoding adds to the sigma. In the
-training on 430k models (without experts) this removed 13 of the 44 components of the transmission, the noisy last
-ones, and none of the continua.
+Every `--eval-every` epochs the training also scores the family on the calibration clouds and keeps a copy of the best
+state; at the end the family goes back to it (`best checkpoint on the calibration clouds: epoch ...`). Then, in the
+PCA families, the components that the emulator (the GP, or networks + GP) does not predict better than their mean on
+the calibration clouds (explained $\le 0$, `EMUL.PC_MIN_EXPLAINED`) are removed (`drop_pcs`): their variance, with the
+variance of the components the PCA left out, becomes a residual variance per wavelength that the decoding adds to the
+sigma. In the training on 430k models (without experts) this removed 13 of the 44 components of the transmission, the
+noisy last ones, and none of the continua.
 
 ### 6-bis. Neural networks for the mean, SVGP on the residuals
 
@@ -423,7 +444,10 @@ mean of the GP. The training of a family (module `galapy.spectroscopy.neural`):
 4. the SVGP is trained, checked, pruned of its useless PCs and calibrated on the out-of-fold residuals: every score of
    the log (`rmse_z`, coverage, $s_k$, $\sigma(x)$) is the one of the neural. A PC is kept if the neural predicts it
    better than its mean against the original targets; the `explained` of the holdout history is the one of the
-   residual, the explained variance of the neural is in the manifest (`neural.per_family`);
+   residual, the scores of the neural are in the manifest, `neural.per_family`: holdout rmse and explained variance of
+   the networks (`rmse_z_te_networks`, `explained_te_networks`) and of networks + GP (`rmse_z_te_networks_gp`,
+   `explained_te_networks_gp`), and the same errors with the weights of the loss (`rmse_w_te_*`) for the families of
+   `EMUL.NN_LOSS_WEIGHTED`;
 5. the $K$ networks travel in the artifact (`families[<fam>]['nn']`, ~4.4 MB per family at 5 × 4×256); their mean is
    the prediction, their spread an uncertainty of the networks (`HIIEmulator.latent_uncertainty`, the acquisition of
    the active learning together with the calibrated variance of the GP). On the calibration clouds the log and the
@@ -508,7 +532,7 @@ The models of one cloud are correlated, so ~1000 calibration models of ~40 cloud
 coefficients: with a fixed small ridge $g_k$ fits the calibration clouds and narrows the sigma too much on new ones
 (holdout `cov95` 0.82 instead of 0.95 on a small expert). The ridge of every output is therefore chosen by
 cross-validation over clouds (`EMUL.SIGMA_X_CV_FOLDS` = 5 folds, grid `EMUL.SIGMA_X_RIDGE_GRID` $\times N$), and
-$s_k$ is computed on the out-of-fold $g_k$, so the 95% target holds on clouds the fit has not seen. With fewer than
+$s_k$ is computed on the out-of-fold $g_k$, so the target coverage holds on clouds the fit has not seen. With fewer than
 `EMUL.SIGMA_X_MIN_POINTS` (10) models per coefficient no $g_k$ is fitted and only $s_k$ is kept; `--no-sigma-x`
 switches it off. $g_k$ is stored in the preprocessing (`prep['sigma_x']`), and artifacts without it predict as
 before. The log line of the calibration adds the spread of the factor $e^{g/2}$ on the holdout:
@@ -523,19 +547,21 @@ The calibration makes the tails rarer without removing them.
 
 ## Inference: `HIIEmulator`
 
-`HIIEmulator().load(stem)` reads the artifact files (with the experts: lines, cont, grain, scalars, the two trans
-experts and lyc; without them the single trans), rebuilds the SVGPs and precomputes, for every family,
-the quantities that do not depend on the input (`svgp.predictive_cache`): with $L$ the Cholesky factor of
+`HIIEmulator().load(stem)` reads the artifact files (lines, cont, grain, scalars, the single trans or its two experts,
+and lyc when present), rebuilds the SVGPs, stacks the weights of the networks (`neural.nn_cache`) and precomputes, for
+every family, the quantities that do not depend on the input (`svgp.predictive_cache`): with $L$ the Cholesky factor of
 $K_{ZZ}$, $m$ and $S$ the variational mean and covariance,
 
 $$
-\mu(x) = k_{xZ}\, L^{-T} m + c + w\cdot x, \qquad
+\mu(x) = R(x) + k_{xZ}\, L^{-T} m + c + w\cdot x, \qquad
 \sigma^2(x) = \big[\sigma_f^2 + k_{xZ}\, L^{-T}(S - I)\,L^{-1} k_{Zx} + \sigma_n^2\big]\, s_k^2\, e^{g_k(x)} ,
 $$
 
+with $R(x)$ the mean of the networks (absent with `--no-neural`),
 so a prediction (`svgp.fast_predict`) costs two products with cached matrices instead of a pass through gpytorch.
 `svgp.decode` then brings mean and variance back to physical units: it undoes the whitening and the PCA (the
-variance of a wavelength is $\sum_k C_{k\lambda}^2\, s_k^2\, \sigma_k^2$), the ratio form (the variance of a line
+variance of a wavelength is $\sum_k C_{k\lambda}^2\, s_k^2\, \sigma_k^2$, here with $s_k$ the standard deviation of the
+scores, plus the residual variance outside the components), the ratio form (the variance of a line
 adds that of H$\beta$), the z-score and the $\log_{10}$, with $\sigma_y = \ln 10\; y\; \sigma_{\log y}$, and for the transmission
 $T = e^{-\tau}$. The inducing points in units of the lengthscales, their squared norms and the squared PCA
 components are cached once at load; `fast_predict(..., with_var=False)` skips the variance.
@@ -559,7 +585,6 @@ alternative: with $10^{-10}$ below 912 Å the error there was twice as large (p5
 
 ### Prediction
 
-
 `predict_batch(theta)` takes a batch of inputs in the order of `EMUL.INPUT_KEYS_HII`, with `tau_SSP` and `Z_star`
 in $\log_{10}$, and returns numpy arrays:
 
@@ -575,18 +600,20 @@ in $\log_{10}$, and returns numpy arrays:
 | `energy_fractions` | (mean, sigma) of $(a, c)$: absorbed fraction of the incident energy and fraction re-emitted in the nebular continuum | `(N, 2)` each |
 | `lines_below_floor` | `True` where the emulated $L_i/L_{{\rm H}\beta}$ is below 1.5 × the ratio floor (`EMUL.LINE_FLOOR_FLAG_FACTOR`): the line is at the floor of the training and the true value can be anything lower. Do not use these lines, or use them as upper limits | `(N, n_lines)`, bool |
 
-`lines_below_floor` flags 98% of the holdout lines that CLOUDY puts below the ratio floor and 0.002% of those
-above twice the floor. `predict_batch(theta, with_sigma=False)` returns the same means with sigma `None`, about
-3 times faster: for a sampler whose likelihood does not use the emulator sigma. With networks,
-`predict_batch(theta, gp=False)` returns the mean of the networks alone, the fastest mode: no GP of the residual
-(neither its correction of the mean nor the sigma, which is `None`), with the same decoding, experts, constraints and
-domain check. On the first networks + SVGP artifact (430k models, 8192 holdout models) lines, continuum and dust come
-out as with networks + GP within $10^{-4}$ dex, while the transmission loses the correction of its GP (cells with
-$\lvert\Delta T\rvert > 0.1$ from 0.15% to 0.22%); at 8 threads, one galaxy per call, it makes 176 galaxies/s against
-128 with the means only and 78 with the sigma (277, 223 and 119 at batch 64). The check `NN only` measures this cost on
-every artifact. An artifact trained with `--no-neural` has no networks, and `gp=False` raises `ValueError`.
+`lines_below_floor` flags 98% of the holdout lines that CLOUDY puts below the ratio floor and 0.002% of those above
+twice the floor. `predict_batch(theta, with_sigma=False)` returns the same means with sigma `None`, 3–4 times faster
+with the SVGP alone and 1.5–2 times with the networks (table of section *6-bis*): for a sampler whose likelihood does
+not use the emulator sigma. With networks, `predict_batch(theta, gp=False)` returns the mean of the networks alone,
+the fastest mode: no GP of the residual (neither its correction of the mean nor the sigma, which is `None`), with the
+same decoding, experts, constraints and domain check. On the first networks + SVGP artifact (430k models, 8192 holdout
+models) lines, continuum and dust come out as with networks + GP within $10^{-4}$ dex, while the transmission loses
+the correction of its GP (cells with $\lvert\Delta T\rvert > 0.1$ from 0.15% to 0.22%); at 8 threads, one galaxy per
+call, it makes 176 galaxies/s against 128 with the means only and 78 with the sigma (277, 223 and 119 at batch 64).
+The check `NN only` measures this cost on every artifact. An artifact trained with `--no-neural` has no networks, and
+`gp=False` raises `ValueError`.
 
-`tau_SSP` must sit on a node of the grid (within $10^{-4}$ dex), otherwise `ValueError`; `Z_star` is interpolated
+Every input must be inside the training domain and `tau_SSP` must sit on a node of the grid (within $10^{-4}$ dex),
+otherwise `ValueError`; `Z_star` is interpolated
 linearly between nodes, as GalaPy does for the CSP. The wavelength grid, the line names and their vacuum
 wavelengths are attributes of the instance (`wave_grid`, `line_names`, `line_wavelengths_rest`).
 
@@ -602,7 +629,8 @@ wavelengths are attributes of the instance (`wave_grid`, `line_names`, `line_wav
     `with_sigma=False` (emulator trained on 430k models, without experts, lines at $M = 256$). The experts add
     about 50% on batches that mix the regimes (both experts evaluated, on their rows only), and lines and scalars
     at $M = 512$ add 5% with the means only and 25% with the sigma (45k-model test). The sigma is the dominant
-    cost: `with_sigma=False` is 3–4 times faster, while $M$ changes the time by tens of percent.
+    cost: `with_sigma=False` is 3–4 times faster, while $M$ changes the time by tens of percent. These times are of
+    the SVGP alone; those with the networks are in the table of section *6-bis*.
 
 ---
 
@@ -628,7 +656,7 @@ usage: galapy-validate-emul [-h] --sector {hii,pdr} [--emulator EMULATOR] [--met
 | Flag | Argument | Description |
 | :--- | :--- | :--- |
 | `-h`, `--help` | None | Show help message and exit. |
-| `--sector` | `{hii,pdr}` | Sector of the emulator. **(Required)** |
+| `--sector` | `{hii,pdr}` | Sector of the emulator; only `hii` is implemented for now. **(Required)** |
 | `--emulator` | `EMULATOR` | Stem of the artifacts. <br> Default: `data/emulators/<sector>`. |
 | `--meta` | `META` | Manifest of the training. <br> Default: `<stem>_meta.json`. |
 | `--corpus` | `CORPUS` | Corpus the emulator was trained on. <br> Default: `data/products/<sector>_grid.h5`. |
@@ -637,7 +665,7 @@ usage: galapy-validate-emul [-h] --sector {hii,pdr} [--emulator EMULATOR] [--met
 | `--markdown` | `MARKDOWN` | Markdown report. <br> Default: the JSON path with suffix `.md`. |
 | `--max-points` | `MAX_POINTS` | Holdout points evaluated, a random subset when the holdout is larger (`0` = all). <br> Default: `8192`. |
 | `--n-ks` | `N_KS` | Residuals per output in the (informative) KS test. <br> Default: `1000`. |
-| `--noise-diagnostic` | None | Also report the coverage with the likelihood noise added to the latent variance. |
+| `--noise-diagnostic` | None | Also report the coverage with the likelihood noise added to the latent variance (only for old artifacts, whose sigma does not include it already). |
 | `--midnode-corpus` | `MIDNODE_CORPUS` | Corpus of CLOUDY runs with `Z_star` between the nodes, for `Midnodes`. |
 | `--seed` | `SEED` | Seed of the subsets drawn by the checks. <br> Default: `0`. |
 | `--strict` | None | A blocking check in `SKIP` also fails the validation. |
@@ -648,13 +676,13 @@ usage: galapy-validate-emul [-h] --sector {hii,pdr} [--emulator EMULATOR] [--met
 
 ### Statuses and report
 
-Every check ends in `PASS`, `FAIL`, `SKIP` (an input is missing, the detail says which) or `ERROR` (the check
-raised; the error and the tail of the traceback are reported). The validation exits with status `1` if a
-blocking check ends in `FAIL` or `ERROR`, or in `SKIP` under `--strict`. The JSON report records the emulator, the
-corpus, the holdout, the summary of the statuses and, for every check, its status, blocking flag, title, duration
-and a detail with the numbers behind the verdict. The Markdown report shows a summary table (`Check`, `State`,
-`Blocking`, `Description`, `Summary`), the tables of the checks that produce them (the throughput grid) and the
-full JSON of the details.
+Every check ends in `PASS`, `FAIL`, `SKIP` (an input is missing, the detail says which), `INFO` (a measurement
+reported without a criterion) or `ERROR` (the check raised; the error and the tail of the traceback are reported). The
+validation exits with status `1` if a blocking check ends in `FAIL` or `ERROR`, or in `SKIP` under `--strict`. The
+JSON report records the emulator, the corpus, the holdout, the summary of the statuses and, for every check (key
+`gates`), its status, blocking flag, title, duration and a detail with the numbers behind the verdict. The Markdown
+report shows a summary table (`Check`, `State`, `Blocking`, `Description`, `Summary`), the tables of the checks that
+produce them (the throughput grid) and the full JSON of the details.
 
 ### The checks
 
@@ -697,16 +725,20 @@ extrapolation would come with a wrong sigma.
 
 `Th.put` measures `predict_batch` on a grid of torch thread counts and batch sizes, in galaxies per second, with the
 sigma and with the means only, and prints it to the log as well as to the report; the asterisk marks one galaxy per
-call (batch 8) at the reference threads. The example below is from an older version, with the sigma only:
+call (batch 8) at the reference threads. The layout is the one below (the table with the sigma, measured on an older
+artifact); the tables of the means only and of the milliseconds per call, and with the networks a line for the networks
+alone, follow:
 
 ```text
-[emul-val]   Galaxies per second  [check: >= 100 galaxies/s at batch 8 with 8 threads (*)]
+[emul-val]   Throughput: <n> CPUs available; 1 galaxy = 8 rows (one per tau_SSP node), batch B = rows per call = B/8 galaxies; * = 1 galaxy per call at 8 threads.
+[emul-val]   Galaxies per second, with sigma
 [emul-val]    threads |    B=8   B=16   B=32   B=64  B=128
 [emul-val]   ---------+-----------------------------------
 [emul-val]          1 |     33     56     73     84     75
 [emul-val]          4 |     77    119    166    183    165
 [emul-val]          8 |    89*    140    202    219    187
-[emul-val]   Best: 219 galaxies/s (1752 rows/s) with 8 threads and batch 64
+...
+[emul-val]   Best with sigma: 219 galaxies/s (1752 rows/s) with 8 threads and batch 64
 ```
 
 The grid is meant to be run on the machine of the fits, to choose threads and batch when the emulator is used in
@@ -724,38 +756,39 @@ From the stem `<stem>` of `--out`:
 
 | File | Content |
 | :--- | :--- |
-| `<stem>_lines.pt`, `<stem>_cont.pt`, `<stem>_grain.pt`, `<stem>_trans.pt` | State of the SVGPs and of the likelihood of one family, plus the shared `extras`. With the experts there is no `<stem>_trans.pt`. |
-| `<stem>_trans_opaque.pt`, `<stem>_trans_thin.pt` | The two experts of the transmission, one per file (each about as large as the single `trans`). |
-| `<stem>_lyc.pt` | The two experts of the ionizing continuum, `lyc_opaque` and `lyc_thin`. |
-| `<stem>_scalars.pt` | The same for `dust`, `fuv_t`, `fuv_n` and `energy`. |
+| `<stem>_lines.pt`, `<stem>_cont.pt`, `<stem>_grain.pt`, `<stem>_trans.pt` | State of the SVGPs, of the likelihood and of the networks (`nn`) of one family, plus the shared `extras`. With the experts of the transmission (`--no-neural`) there is no `<stem>_trans.pt`. |
+| `<stem>_trans_opaque.pt`, `<stem>_trans_thin.pt` | Only with `--no-neural`: the two experts of the transmission, one per file (each about as large as the single `trans`). |
+| `<stem>_lyc.pt` | The two experts of the ionizing continuum, `lyc_opaque` and `lyc_thin` (absent when a regime has too few models). |
+| `<stem>_scalars.pt` | The scalar families `dust`, `fuv_t`, `fuv_n` and `energy`. |
 | `<stem>_holdout.json` | Keys of the holdout models, number of models and clouds, fraction, seed, stratification axes, corpus. |
 | `<stem>_calib.json` | Keys of the calibration models, in the same format (absent with `--calib-frac 0`). |
-| `<stem>_gate_set_frozen.npz` | Frozen subset of the holdout (inputs, targets in the GP space and in physical units, families and widths), to compare a refined emulator with the base one without the corpus (`acceptance_gates`). |
+| `<stem>_gate_set_frozen.npz` | Frozen subset of the holdout (inputs, targets in the GP space and in physical units, families and widths; without the regime experts), to compare a refined emulator with the base one without the corpus (`acceptance_gates`). |
 
-The `extras` carry everything inference needs: input standardization, input keys and $\log_{10}$ inputs, node
-table of $Q_{H,\rm unit}$, line names and vacuum wavelengths, wavelength grid, and per family the preprocessing
-(`<fam>_prep`: means, standard deviations, floors, PCA components and score deviations, ratio form, calibration
-scales `sigma_scale` and the input-dependent sigma `sigma_x`), the ELBO and holdout histories and, for the PCA
-families, the per-component holdout scores; with the experts, `regimes` (input, ranges and blend window used by the
-emulator).
-Every file is checked against `--size-budget-mib`.
+The `extras` carry everything inference needs: input standardization, input keys and $\log_{10}$ inputs, node table of
+$Q_{H,\rm unit}$, line names and vacuum wavelengths, wavelength grid, training domain (`domain`), and per family the
+preprocessing (`<fam>_prep`: means, standard deviations, floors, PCA components and score deviations, ratio form,
+calibration scales `sigma_scale` and the input-dependent sigma `sigma_x`), the ELBO and holdout histories, the best
+epoch, the scores of the networks (`<fam>_neural`) and, for the PCA families, the per-component holdout scores; with
+the experts, `regimes` (input, ranges and blend window used by the emulator). Every file is checked against
+`--size-budget-mib`.
 
 ### 2. The manifest `--meta`
 
-The JSON manifest records the configuration and the outcome of the training: number of models; holdout (file,
-frozen set, fraction, seed, number of training and holdout models, final holdout score of every family with the
-raw sigma, weighted explained variance of the PCA families); sigma calibration (file, fraction, number of models,
-families, estimator and quantile, the input-dependent sigma, and per family the median and maximum $s_k$ with the
-holdout `cov68`, `cov95` and fraction beyond $5\sigma$ before and after); the regime experts (`regimes`) and the
-epochs of every family (`epochs_per_family`, and `nn_epochs_per_family` for the networks); input keys and their training range (`x_min`, `x_max`, used by
-`OOD` and `ARD`); inducing points; artifact paths and the $\Delta M$ each file could still take within the budget;
-floors (`sd_floor`, `trans_sd_floor`), line targets and ratio floor, PCA settings and removed components (`dropped_pcs`); the constraints of the
-decoding (`constraints`: target of the transmission and $\tau$ range, energy family, $k$ range, grain $\le$
-continuum, energy rescaling); the map $T_{\rm FUV} \to$ FUV tilt fitted on the corpus (`tilt_from_tfuv`:
+The JSON manifest records the configuration and the outcome of the training: number of models; holdout (file, frozen
+set, fraction, seed, number of training and holdout models, final holdout score of every family with the raw sigma,
+weighted explained variance of the PCA families, both on the residuals of the networks when they are used); sigma
+calibration (file, fraction, number of models, families, estimator and quantile, the input-dependent sigma, and per
+family the median and maximum $s_k$ with the holdout `cov68`, `cov95` and fraction beyond $5\sigma$ before and after);
+the regime experts (`regimes`) and the epochs of every family (`epochs_per_family`, and `nn_epochs_per_family` for the
+networks), with the epoch of the model kept (`best_epoch`); the settings and the holdout scores of the networks
+(`neural.per_family`, `null` with `--no-neural`); input keys and their training range (`x_min`, `x_max`, used by `OOD`
+and `ARD`); inducing points; artifact paths and the $\Delta M$ each file could still take within the budget; floors
+(`sd_floor`, `trans_sd_floor`), line targets and ratio floor, PCA settings and removed components (`dropped_pcs`); the
+constraints of the decoding (`constraints`: target of the transmission and $\tau$ range, energy family, $k$ range,
+grain $\le$ continuum, energy rescaling); the map $T_{\rm FUV} \to$ FUV tilt fitted on the corpus (`tilt_from_tfuv`:
 $\Delta_{\rm tilt} = a\,L + b\,L^2$ with $L = -\log_{10} T_{\rm FUV}$, its rms and number of models; the same
-dictionary is in the artifact and in `HIIEmulator.tilt_from_tfuv`, and the PDR derives its $\beta$ from it);
-epochs, batch, learning rate, seed, timing and device; and the
-outputs of every family.
+dictionary is in the artifact and in `HIIEmulator.tilt_from_tfuv`, and the PDR derives its $\beta$ from it); epochs,
+batch, learning rate, seed, timing and device; and the outputs of every family.
 
 ### 3. Failure modes
 
@@ -771,8 +804,11 @@ The messages are prefixed with `[hii-train]`, `[hii-emulator]` or `[emul-val]`:
 | `ValueError: [hii-train] reference line ('h 1', 4862.7) not found once in the line list` | H$\beta$ is missing from the line list (or repeated): use another list, or `--line-targets absolute`. |
 | `ValueError: [hii-train] --calib-frac ... too large with --holdout-frac ...` | Holdout and calibration together leave no clouds for training. |
 | `ValueError: [hii-train] --calib-families: unknown families` / `--rel-floor...: unknown family` | A family name is not one of `EMUL.FAMILIES_HII` (or a base name of the experts, `trans`, `lyc`). |
+| `SystemExit: [hii-train] ERROR: estimated peak memory ...` | The estimate exceeds 85% of the memory of the job: lower `--pca-fit-max`, use a larger node, or `--no-memory-check`. |
 | `SystemExit: [hii-train] Files exceeding the size budget` | An artifact is larger than `--size-budget-mib` (e.g. a larger $M$): raise the budget. |
 | `FileNotFoundError: [hii-emulator] None of the files ... exist` | The stem does not point to a complete set of artifacts. |
+| `ValueError: [hii-emulator] ... rows outside the training domain` | An input of `predict_batch` is outside the range of the training models: the message names it. |
+| `ValueError: gp=False needs a family with networks` | `predict_batch(gp=False)` on an artifact trained with `--no-neural`. |
 | `ValueError: [hii-emulator] log10 tau_SSP ... out of nodes range` | An input age is not a node of the grid. |
 | `ValueError: [hii-emulator] Q_H, unit absent for the requested node` | The corpus did not cover all the 48 nodes. |
 | `RuntimeError: footprint subprocess failed` | The process of `Size` could not load the emulator; its error follows. |
@@ -847,6 +883,26 @@ The messages are prefixed with `[hii-train]`, `[hii-emulator]` or `[emul-val]`:
       show_source: false
 
 ::: galapy.spectroscopy.hii_emulator.sed_features
+    options:
+      show_root_heading: true
+      show_source: false
+
+::: galapy.spectroscopy.neural.train_nn_ensemble
+    options:
+      show_root_heading: true
+      show_source: false
+
+::: galapy.spectroscopy.neural.fit_family_networks
+    options:
+      show_root_heading: true
+      show_source: false
+
+::: galapy.spectroscopy.neural.nn_predict
+    options:
+      show_root_heading: true
+      show_source: false
+
+::: galapy.spectroscopy.neural.neural_scores
     options:
       show_root_heading: true
       show_source: false
@@ -950,7 +1006,7 @@ L_neb, sig_neb = out['continuum_nebular']       # (8, n_wave), on emu.wave_grid
 T, sig_T = out['transmission']                  # 0 < T <= 1
 a, c = out['energy_fractions'][0].T             # absorbed and re-emitted fractions of the incident energy
 L_lines = np.where(out['lines_below_floor'], np.nan, L_lines)   # lines at the ratio floor: not reliable
-fast = emu.predict_batch(theta, with_sigma=False)                # means only, sigma None, 3-4x faster
+fast = emu.predict_batch(theta, with_sigma=False)                # means only, sigma None, faster
 names = [' '.join(str(n).split()) for n in emu.line_names]
 j = [i for i, (n, w) in enumerate(zip(names, emu.line_wavelengths_rest)) if n == 'H 1' and abs(w - 4862.7) < 1][0]
 print('H-beta per Msun:', L_lines[:, j], '+-', sig_lines[:, j])

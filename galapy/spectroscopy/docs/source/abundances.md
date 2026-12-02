@@ -87,8 +87,9 @@ usage: galapy-build-zeta-map [-h] -o OUT [-a ABN] [-s SCALE]
 | `-u`, `--lz-max` | `LZ_MAX` | Upper edge of the $\log\zeta_O$ grid. <br> Default: `+1.0`.                                                   |
 | `-n`, `--n` | `N` | Number of grid points. Must be $\ge 2$. <br> Default: `4001`.                                                  |
 
-The defaults are collected in the module-level constant `ZMAP_DEFAULT_GRID = (-3.0, 1.0, 4001)`, which also
-sets the range enforced by the internal $\log\zeta_O$ validation. Shrinking the grid below the default number
+The defaults are collected in the module-level constant `ZMAP_DEFAULT_GRID = (-3.0, 1.0, 4001)`. Its
+range coincides with the interval $[-3, +1]$ enforced by the validation of $\log\zeta_O$, which does not depend on the
+grid of the map. Shrinking the grid below the default number
 of points is allowed but triggers a warning, since the inversion accuracy degrades.
 
 ### Example
@@ -105,7 +106,7 @@ galapy-build-zeta-map -o $HOME/.galapy/galapy_database/Nebular/Abundances/zeta_Z
 
 ### 1. The `zeta_Z.npz` map
 
-A compressed NumPy archive with four arrays:
+A NumPy archive (`np.savez`, not compressed) with four arrays:
 
 | Key | Type | Description |
 | :--- | :--- | :--- |
@@ -147,12 +148,13 @@ Abundances are normalised to hydrogen on read, so `fiducial['H'] == 1.0` always.
 
 `Chemistry.element_scale_lines` emits the block injected into the CLOUDY deck. Only elements with a
 non-negligible $\xi_O$ (plus the two special cases He and N) get a line: elements with $\xi_O = 0$ already
-scale with $\zeta_O$ alone and need no explicit correction.
+scale with $\zeta_O$ alone and need no explicit correction. The lines follow the order of `GC.abn`; at
+$\log\zeta_O = -1$:
 
 ```text
-element scale factor helium      +0.012473 log
-element scale factor nitrogen    -0.681204 log
+element scale factor helium      -0.060965 log
 element scale factor carbon      -0.437000 log
+element scale factor nitrogen    -0.593492 log
 element scale factor sodium      -0.300000 log
 ...
 ```
@@ -184,8 +186,8 @@ run is $\xi_d$ times the metal mass fraction of the gas, with no reference to th
 
 `grain_scale_from_xi_d`, the older factor $g(\xi_d) = \xi_d / \xi_{d,{\rm MW}}$ with
 $\xi_{d,\rm MW} = 0.43$ (`CONST.XI_D_MW`, from $(D/G)_{\rm MW} = 1/162$, Zubko+04, and
-$Z^{\rm MW}_{\rm GC} = 0.014254$, Nicholls+17), is still available, but it is no longer used by
-`galapy-gen-lhs-hii`.
+$Z^{\rm MW}_{\rm GC} = 0.014254$, Nicholls+17), is still available, but neither
+`galapy-gen-lhs-hii` nor `galapy-gen-lhs-pdr` uses it.
 
 ---
 

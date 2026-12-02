@@ -1273,7 +1273,7 @@ def main():
                 seed=args.seed, ckpt = os.path.join(args.checkpoint_dir, f'{fam}_nn.pt') if args.checkpoint_dir else None,
                 loss_weights = nn_w())
 
-            cc = nn['config']
+            c = nn['config']
             tqdm.write(f"[hii-train] neural {fam}: {c['folds']} networks {c['depth']}x{c['width']}, {c['epochs']} epochs"
                        f", stop on {c.get('early_stop')}, loss {c.get('loss')}"
                        + (" (resumed)" if c.get('resumed') else "") + f" | rmse_z out-of-fold {rms(Yz):.4f}, holdout "

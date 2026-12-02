@@ -2,9 +2,6 @@
 # extracting table sed for Cloudy (CLOUDIA module)
 # this module is used for extraction of SSP or CSP from galapy in a table SED format
 # (CLOUDY format) ready to be used in a CLOUDY input file
-#
-# the module works also as a script, used in this way
-# $
 
 import argparse
 import os
@@ -299,7 +296,7 @@ def cloudy_sed_QH(sed_path, lyman_A=CONST.LyLimit) -> float:
         Path to the file containing the spectral energy distribution data. The file should have
         two columns: wavelength (in Angstroms) and spectral flux density (nu*Fnu).
     lyman_A : float, optional
-        Threshold wavelength for the Lyman continuum in Angstroms. Defaults to CONST.LymanA.
+        Threshold wavelength for the Lyman continuum in Angstroms. Defaults to CONST.LyLimit.
 
     Returns:
     float
@@ -311,7 +308,7 @@ def cloudy_sed_QH(sed_path, lyman_A=CONST.LyLimit) -> float:
 
 def cloudy_sed_QH_reference(cube, it, iz, lyman_A=CONST.LyLimit) -> float:
     """
-    Computes the Q_H parameter referencing a given Lyman Alpha wavelength and luminosity. This function
+    Computes the Q_H parameter referencing a given Lyman limit wavelength and luminosity. This function
     uses input data extracted from a cube and calculates a specific value based on wavelength and luminosity
     arrays for given time and metallicity indices.
 
@@ -330,11 +327,11 @@ def cloudy_sed_QH_reference(cube, it, iz, lyman_A=CONST.LyLimit) -> float:
         Metallicity index to select a specific metallicity slice from the luminosity array.
 
     lyman_A : float, optional
-        Lyman Alpha wavelength, by default CONST.LyLimit.
+        Lyman limit wavelength in Angstroms, by default CONST.LyLimit.
 
     Returns:
     float
-        The computed Q_H value that references the given Lyman Alpha wavelength and luminosity.
+        The computed Q_H value that references the given Lyman limit wavelength and luminosity.
     """
     l, _t, _Z, L = cube
     wavelength_A = np.asarray(l, dtype=float)

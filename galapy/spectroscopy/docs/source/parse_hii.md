@@ -8,8 +8,7 @@ mass.
 
 The parser is normally not called by hand. [`galapy-run-cloudy-hii`](run_hii.md) runs it in the same worker,
 right after each successful CLOUDY run, and `--parse-only` re-runs it on existing working directories. It can
-also be called standalone, to debug a single model or as a separate step of a pipeline (the Nextflow process
-`PARSE_ONE_HII`).
+also be called standalone, to debug a single model or as a separate step of a pipeline.
 
 The fragments of a grid are then merged into a single corpus file by `galapy-merge-h5 --hii`.
 
@@ -326,13 +325,20 @@ M_d = \frac{\Sigma_d\, s_k}{M_\odot} \quad [M_\odot\ {\rm per}\ M_\odot\ {\rm of
 $$
 
 The first column of the file is the depth of the **middle** of each zone, $r_k$. `zone_edges` rebuilds the zone
-boundaries from it, starting at the illuminated face: $e_0 = 0$, $e_{k+1} = 2 r_k - e_k$, so that
-$\Delta r_k = e_{k+1} - e_k$ and the last edge is the thickness of the cloud. Non-increasing edges, i.e. depths
-that are not the middles of the zones, raise `ValueError`. Unlike a trapezoidal integral over $r_k$, the sum
-covers the whole cloud, the half-zones at the two faces included.
+boundaries from it, starting at the illuminated face:
+
+$$
+e_0 = 0, \qquad e_k = \frac{r_{k-1} + r_k}{2} \quad (0 < k < N), \qquad e_N = 2\, r_{N-1} - e_{N-1},
+$$
+
+so that $\Delta r_k = e_{k+1} - e_k$ and the last edge is the thickness of the cloud. The exact recurrence
+$e_{k+1} = 2 r_k - e_k$ is not used: it accumulates the print rounding of $r_k$ with alternating sign, and in the thin
+zones at the ionization front the edges stop increasing (about 4% of the HII pilot). With a single zone the edges
+$[0, 2 r_0]$ are exact. Depths that are not positive and strictly increasing raise `ValueError`. Unlike a trapezoidal
+integral over $r_k$, the sum covers the whole cloud, the half-zones at the two faces included.
 
 The file is validated strictly: its header must start with `#Depth` and end with `total`, it must contain at
-least two zones, and the depth must be strictly increasing. A non-increasing depth means that several iterations
+least one zone, and the depth must be strictly increasing. A non-increasing depth means that several iterations
 were concatenated, i.e. the deck lost its `last` keyword, and the integral would be overestimated.
 
 **Lines.** `parse_cloudy_linelist` reads the `column` format of `save line list`, one line per row: label,
@@ -357,8 +363,10 @@ where $c$ runs over its components (a single line is its own component), $I_c$ i
 component and $I_c^{\rm Pump}$ that of its `Pump` entry; the factor is floored at 0, since the print rounding of a
 fully pumped line can make the `Pump` entry exceed it. A line of `hii_lines.dat` is matched to the head of a group
 by its label (case and inner spaces ignored) and the wavelength rounded to $0.1$ Å. The other lines, and those
-with zero intrinsic intensity, are left as they are. Without the pump file, the lines are stored as CLOUDY
-computes them, pumping included.
+with zero intrinsic intensity, are left as they are. When neither the pump file nor
+`hii_pump.dat` is in the working directory, the lines are stored as CLOUDY computes them, pumping included; if
+`hii_pump.dat` was staged, the missing pump file raises `FileNotFoundError`. The attribute `pumping_removed` records
+which of the two happened.
 
 CLOUDY prints the line wavelengths in **air** above 2000 Å (far-IR and radio lines included) and in vacuum
 below, while the continuum mesh is in vacuum. The printed values are stored as they are, since they identify the
@@ -453,11 +461,11 @@ can be merged without collisions. Its datasets are:
 
 | Dataset | Type | Units | Description |
 | :--- | :--- | :--- | :--- |
-| `continuum/nebular_emission_per_Msun` | `float32[n_λ]` | `erg s-1 Msun-1` ($\nu L_\nu$) | $({\rm col}_4 - {\rm col}_9)\, s_k$, line-dominated cells interpolated, $\lambda < 911.76$ Å rescaled to the energy budget |
+| `continuum/nebular_emission_per_Msun` | `float32[n_λ]` | `erg s-1 Msun-1` ($\nu L_\nu$) | $({\rm col}_4 - {\rm col}_9)\, s_k$, line-dominated cells interpolated, $\lambda < 911.76$ Å multiplied by $(1+T_\lambda)/2$ |
 | `continuum/grain_diag_per_Msun` | `float32[n_λ]` | `erg s-1 Msun-1` ($\nu L_\nu$) | Grain emissivity of the last zone $\times$ thickness $\times\, s_k$ (diagnostic) |
 | `continuum/transmission` | `float32[n_λ]` | `''` | $T(\lambda) = {\rm col}_3 / {\rm col}_2$ |
 | `incident/sed_per_Msun` | `float32[n_sed]` | `erg s-1 Msun-1` ($\nu L_\nu$) | Incident stellar SED of the table SED file, on `incident/wave_grid` |
-| `lines_emergent/fluxes` | `float32[n_lines]` | `erg s-1 Msun-1` | Emergent line **luminosities**, resonance blends without continuum pumping |
+| `lines_emergent/fluxes` | `float32[n_lines]` | `erg s-1 Msun-1` | Emergent line **luminosities**; the lines of the pump list (below 10 μm) without continuum pumping |
 | `f_esc_meas` | scalar | `''` | Measured ionizing escape fraction (photons) |
 | `T_fuv_hii` | scalar | `''` | FUV energy transmittance of the ionized layer |
 | `N_fuv_hii` | scalar | `''` | FUV emission of the ionized layer, in units of the incident energy |
@@ -484,6 +492,7 @@ and its attributes:
 | `reprocessing_excess` | `float` | `''` | $(E_4 - E_{\rm abs}) / E_{\rm abs}$: emitted over absorbed energy, minus 1 (signed). |
 | `absorbed_fraction` | `float` | `''` | $E_{\rm abs} / E_2$: share of the incident energy (SED and CMB) absorbed by the cloud. |
 | `lyc_emit_fraction` | `float` | `''` | $E_4(\lambda < 911.76\ {\rm Å}) / E_{\rm abs}$, before the $(1+T_\lambda)/2$ correction. |
+| `pumping_removed` | `bool` | `''` | `True` if the continuum pumping was removed from the pumped lines (pump file read). |
 | `sed_support_A` | `float[2]` | `Angstrom` | $(\lambda_{\min}, \lambda_{\max})$ where the incident field (SED and CMB) is non-zero. |
 
 ### 2. Atomic writing
@@ -500,7 +509,7 @@ The messages of the parser checks are prefixed with `[parse_one/hii]`. No error 
 | Error | Cause |
 | :--- | :--- |
 | `FileNotFoundError: ... converged.flag: absent` | The run never reached its end (timeout, crash), or was never run. |
-| `RuntimeError: ... RUN_FAILED (...)` | CLOUDY returned a non-zero code or missed a save: the run is not parsed. |
+| `RuntimeError: ... RUN_FAILED (...)` | CLOUDY returned a code other than `0` and `2`, or missed a save: the run is not parsed. |
 | `KeyError: ... absent in <spec>` | The working directory does not belong to the grid of `--spec`. |
 | `KeyError: (tau_SSP, Z_star)` | The SSP node of the job is missing from `--ssp-meta`. |
 | `FileNotFoundError: ... missing CLOUDY deck` | The deck `hii_<job_id>.in` is not in the working directory. |
@@ -509,13 +518,16 @@ The messages of the parser checks are prefixed with `[parse_one/hii]`. No error 
 | `ValueError: ... the deck reads <a>, <ssp_meta> gives <b>` | The deck and `--ssp-meta` disagree on the SED file of the node. |
 | `ValueError: ... table SED not in 'nuFnu units Angstroms'` / `not normalized per 1 Msun` | The table SED was not written by `galapy-sed-cloudy-extract` for an SSP node. |
 | `FileNotFoundError` | A save is missing. The runner would have marked such a run `RUN_FAILED`. |
+| `FileNotFoundError: ... .pump absent but hii_pump.dat staged` | The deck asked for the pump list, but its output is missing. |
 | `ValueError: ... not strictly monotonic` | Corrupted continuum. |
 | `ValueError: ... columns, expected columns: 4` | The grain continuum does not have the expected layout. |
 | `ValueError: ... wavelength column differs from the continuum mesh` | The grain continuum is not on the mesh of the continuum (e.g. a different `units` on its save). |
 | `ValueError: ... units table out of date` | A quantity is written without its units in `CLOUDY.Points_Units_HII`, or an entry of the table is not written (a development error). |
 | `ValueError: ... expected header '#Depth<TAB>...<TAB>total'` | The grain abundance format changed. |
 | `ValueError: ... depth not strictly increasing` | Several iterations were saved: the `last` keyword is missing from the deck. |
-| `ValueError: ... zone edges not increasing` | The depth column of the grain abundance is not the middle of the zones. |
+| `ValueError: ... no zone found` | The grain abundance has a header but no zones. |
+| `ValueError: ... zone depths not positive and strictly increasing` | The depth column of the grain abundance does not start from a positive depth. |
+| `ValueError: ... values out of the float32 range` | A quantity per $M_\odot$ overflows `float32`: wrong units or a wrong $s_k$. |
 | `ValueError: ... negative line intensity` | A negative intensity in the line list or in the pump list. |
 | `ValueError: ... no lines extracted` | Empty line list. |
 

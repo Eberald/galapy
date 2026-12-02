@@ -22,10 +22,11 @@ consume the same charter format and produce the same grid-spec layout.
 
 ## The HII grid charter
 
-The charter is the single source of truth of the grid: it declares the sampled axes, the LHS settings and the
-SSP node counts. It is read by `lhs_core.load_charter`, which rejects any file missing one of the four
-mandatory keys `sector`, `axes`, `lhs`, `nodes`; `galapy-gen-lhs-hii` additionally refuses a charter whose
-`sector` is not `hii`.
+The charter is the single source of truth of the grid: it declares the sampled axes, the LHS settings and the SSP node
+counts. It is read by `lhs_core.load_charter`, which rejects any file missing one of the four mandatory keys `sector`,
+`axes`, `lhs`, `nodes`; `galapy-gen-lhs-hii` additionally refuses a charter whose `sector` is not `hii`. The part of
+the fiducial charter that defines the sample is (the file also declares the red cut of the SEDs, the chemistry files,
+the dust and the line lists):
 
 ```yaml
 sector: hii
@@ -232,9 +233,10 @@ SEDs are accumulated in a set while the decks are rendered, so each file is copi
 jobs reference it.
 
 Staging keeps the decks relocatable: since the template references the SED by bare filename
-(`table SED "{{ sed_file }}"`), the output directory can be shipped to the compute node as a single unit. The two
-other files the deck references, the abundance file `GC.abn` and the line list `hii_lines.dat`, are shared by all
-the jobs, and are staged by the runner at run time (see [Running CLOUDY](run_hii.md#2-staging)).
+(`table SED "{{ sed_file }}"`), the output directory can be shipped to the compute node as a single unit. The other
+files the deck references, the abundance file `GC.abn`, the line list `hii_lines.dat` and the pump list
+`hii_pump.dat`, are shared by all the jobs, and are staged by the runner at run time (see [Running
+CLOUDY](run_hii.md#2-staging)).
 
 ### 3. The rendered deck
 

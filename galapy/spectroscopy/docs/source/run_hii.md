@@ -3,7 +3,7 @@
 CloudIA implements the modules `utils/run_core.py` and `utils/hii/run_hii.py` to execute the CLOUDY decks
 rendered by [`galapy-gen-hii`](gen_hii.md). The two modules split the work as follows:
 
-1. **Engine** — `run_core` is sector-agnostic, and the PDR sector uses it too. It plans the jobs, stages each deck
+1. **Engine** — `run_core` is sector-agnostic, shared with the PDR sector. It plans the jobs, stages each deck
    in its own working directory, launches CLOUDY (serially or on a process pool), classifies the outcome of each
    run, and writes a JSON report of the whole launch.
 2. **Driver** — `run_hii` is the thin HII entrypoint: it binds the engine to the HII sector, i.e. to the default
@@ -53,12 +53,13 @@ saves the pump list, which is parsed when present but is not required for a run 
 | `hii_<job_id>.con` | `save last continuum ... units angstrom no hash` | Continuum, transmission, $f_{\rm esc}$, FUV terms |
 | `hii_<job_id>.con_grain` | `save last continuum grain ... units angstrom no hash` | Grain emission (diagnostic) |
 | `hii_<job_id>.lines` | `save last line list ... "hii_lines.dat" emergent absolute column no hash` | Emergent line fluxes |
-| `hii_<job_id>.pump` | `save last line list ... "hii_pump.dat" absolute column no hash` | Pumped share of the resonance blends, removed from the line fluxes (optional, not in `saves`) |
+| `hii_<job_id>.pump` | `save last line list ... "hii_pump.dat" absolute column no hash` | Pumped share of the pumped lines (blends and single lines), removed from the line fluxes (optional, not in `saves`) |
 | `hii_<job_id>.dusa` | `save last grain abundance ... no hash` | Dust mass |
 | `hii_<job_id>.grain_temp` | `save last grain temperature ... no hash` | Not parsed, kept for diagnostics |
 
 The PDR sector registers its own `Sector` (with `.pdr`, `.heat`, `.cool` outputs, `pdr_lines.dat` and the extra
-list `pdr_pump.dat`) and runs on the same engine.
+list `pdr_pump.dat`) and will run on the same engine. For now only the `Sector` exists: the PDR driver and parser are not
+implemented yet.
 
 ---
 
@@ -114,7 +115,7 @@ one flag:
 | Mode | Flags | CLOUDY required | What happens to each job |
 | :--- | :--- | :--- | :--- |
 | `run+parse` | default | Yes | Staged, run, and parsed into `<frags>/<job_id>.h5` if the run succeeded. |
-| `run` | `--no-parse` | Yes | Staged and run; no fragment is written. This is the mode of the Nextflow process `RUN_CLOUDY_HII`, where parsing is a separate process. |
+| `run` | `--no-parse` | Yes | Staged and run; no fragment is written. For a pipeline where the parsing is a separate process. |
 | `parse-only` | `--parse-only` | No | The successful working directories are parsed again, e.g. after a change of the parser. Jobs that never completed are reported as `incomplete`. |
 
 ### Job selection

@@ -32,7 +32,7 @@ def sample_lhs(charter):
 
     Raises:
         AssertionError: If LHS optimization does not reduce the discrepancy compared
-                        to a plain LHS or if the absolute discrepancy exceeds 1e-3.
+                        to a plain LHS. An absolute discrepancy above 1e-3 only prints a warning.
 
     Note:
         - The scaled values are adjusted to logarithmic space where specified.

@@ -861,7 +861,8 @@ class HIIEmulator:
               - For 'dust_mass_cloud': Returns a tuple where each element is a scalar (mean and std).
               - For 'T_fuv_hii' and 'N_fuv_hii': Returns a scalar without an associated error.
               - 'energy_fractions' (artifacts with the energy family): (n, 2) absorbed fraction a and continuum
-                energy fraction c of the incident energy, with the transmission and the continuum rescaled to them.
+                energy fraction c of the incident energy; the transmission and the continuum are rescaled to them only
+                with EMUL.ENERGY_RESCALE (default False).
 
         Raises:
         ValueError: if a row is outside the training domain of the artifact (check_domain).

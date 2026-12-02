@@ -67,14 +67,19 @@ The resulting file is formatted to match the CLOUDY `table SED` specification:
       (the SSP tables of GalaPy give $L_\lambda$ in $L_\odot\,$Å$^{-1}\,M_\odot^{-1}$). A file written from a CSP
       is the luminosity of the whole population, and its header says so (`of the whole CSP`).
 - Wavelengths are filtered to be strictly monotonically increasing.
+- When the SED crosses the Lyman limit, two nodes are added at `CONST.LyLimit` $\pm\,0.01$ Å (911.75 and 911.77 Å), with
+  the values of the nearest bluer and redder points of the table (`_lyman_edge_nodes`). The Lyman break is then a step at
+  the edge, while CLOUDY would otherwise interpolate it over the whole interval between two points of the SSP table.
 - The first data row contains the unit and configuration prefix: `nuFnu units Angstroms` (and optionally `extrapolate` if requested).
 
 Example file header (with extrapolation):
 ```text
 # CLOUDY table SED | col1 = lambda[Angstrom], col2 = nu*Fnu linear (erg/s per 1 Msun SSP)
-9.100000e+01 1.000000e-300 nuFnu units Angstroms extrapolate
-9.110000e+01 3.245890e+30 
-9.120000e+01 5.892011e+32 
+1.000000e+00 1.000000e-300 nuFnu units Angstroms extrapolate
+4.595000e+01 1.000000e-300
+9.090000e+01 1.000000e-300
+9.350000e+01 4.448357e+27
+9.610000e+01 8.672182e+27
 ...
 ```
 
@@ -84,7 +89,7 @@ This file lists all exported nodes in a JSON array of objects. It is the input o
 [`galapy-gen-lhs-hii`](gen_hii.md) and of the HII parser, which reads the ionizing photon rate per $M_\odot$
 (`Qh_unit`) of each node from it (see [Parse HII](parse_hii.md)). The units of its fields are: `tau_SSP` in yr,
 `Z_star` as a mass fraction, `Qh_unit` in photons ${\rm s^{-1}}\,M_\odot^{-1}$ (ionizing photons below the Lyman limit,
-`CONST.LymanA` = 911.6 Å, of the written `.sed` file).
+`CONST.LyLimit` = 911.76 Å, of the complete SED of the node).
 
 `Qh_unit` is computed by `cloudy_sed_QH` the way CLOUDY reads the table: the $\nu L_\nu$ of the `.sed` file is
 interpolated **linearly in log-log** on a fine logarithmic grid (20000 points) from its bluest wavelength up to
@@ -97,7 +102,7 @@ $$
 is integrated with the trapezoidal rule on that grid (`_q_h`). Integrating the coarse table points directly
 would instead interpolate linearly in $\nu L_\nu$ between them, and differ from the rate CLOUDY sees. Values
 $\le 0$ are floored at $10^{-300}$ before taking the logarithm. `cloudy_sed_QH_reference`, the same rate
-computed from the raw SSP cube, uses the same integrator.
+computed from the raw SSP cube, adds the same two nodes at the Lyman limit and uses the same integrator.
 
 Example:
 ```json
@@ -106,9 +111,9 @@ Example:
     "tau_SSP": 1000000.0,
     "Z_star": 0.0001,
     "sed_file": "ssp_tau1.000e+06_Z0.0001.sed",
-    "it": 0,
+    "it": 6,
     "iz": 0,
-    "Qh_unit": 1.341258e+47
+    "Qh_unit": 6.905723e+46
   }
 ]
 ```

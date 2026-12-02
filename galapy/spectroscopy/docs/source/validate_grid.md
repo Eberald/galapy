@@ -18,7 +18,7 @@ The checks fall in two families:
 
 - **checks on the corpus**, which only need the merged file (plus, for some of them, the charter, the LHS sample
   and the SSP metadata). They run on every grid;
-- **checks on the raw outputs**, whose name starts with `rw|`. They read the files that CLOUDY wrote in the
+- **checks on the raw outputs**, whose name starts with `rw-`. They read the files that CLOUDY wrote in the
   working directories (`.out`, `.con`, `.lines`, `.dusa`, the deck `.in` and the staged SED) and verify what the
   parser does not store in the corpus. They run only if the working directories have been kept.
 
@@ -37,11 +37,11 @@ validation: the checks that need it end in `SKIP`, and the reason is written in 
 
 | Input | Flag | Default | Read by |
 | :--- | :--- | :--- | :--- |
-| Corpus | `--data` | `data/products/<sector>_grid.h5` | Every check on the corpus; the `rw|` checks that compare raw outputs with stored values. |
+| Corpus | `--data` | `data/products/<sector>_grid.h5` | Every check on the corpus; the `rw-` checks that compare raw outputs with stored values. |
 | Grid charter | `--config` | `data/grids/<sector>/grid_<sector>.yaml`, else `data/grids/<sector>/<sector>.yaml`, `data/<sector>/grid_<sector>.yaml`, `grid_<sector>.yaml`, else the charter of the GalaPy database (`Nebular/Configs`) | Number of planned runs, axis bounds, required CLOUDY version, SSP library. |
 | LHS sample | `--lhs` | `data/grids/<sector>/lhs_<sector>.npy`, else `data/grids/<sector>/lhs.npy`, `data/<sector>/lhs_<sector>.npy` | Uniformity of the sampling design. |
 | SSP metadata | `--ssp-meta` | `data/cloudy_seds/ssp_metadata.json`, else `data/grids/<sector>/ssp_metadata.json`, `data/<sector>/ssp_metadata.json` | $Q_H$ of the SSP nodes. |
-| Working directories | `--raw-workdirs` | `data/<sector>/work`, if it exists | Every `rw|` check, and the second half of `convergence`. |
+| Working directories | `--raw-workdirs` | `data/<sector>/work`, if it exists | Every `rw-` check, and the second half of `convergence`. |
 
 The **planned runs** are the product of the LHS samples by the SSP nodes of the charter,
 $N_{\rm planned} = n_{\rm samples} \times n_{\tau} \times n_Z$ (e.g. $9000 \times 8 \times 6 = 432\,000$), or the
@@ -132,14 +132,14 @@ followed by the details of every check.
 | `depletion(jk)_axis_coverage` | corpus | | The converged models still cover the depletion axis uniformly. |
 | `fuv_terms` | corpus | | The tilt of the FUV transmitted to the PDR is inside the $\beta$ axis of the PDR grid. |
 | `transparency_outside_sed_support` | corpus | yes | The transmission is a physical transmission. |
-| `rw|cloudy_version_in_outputs` | raw | yes | Every model comes from the same CLOUDY version. |
-| `rw|abundance_echo` | raw | yes | CLOUDY used the intended gas-phase chemistry. |
-| `rw|line_raster_closure` | raw | | The line-only continuum holds at least the listed line fluxes (pumping removed). |
-| `rw|grain_abundance_file` | raw | yes | The dust mass is integrated over one cloud, once. |
-| `rw|incident_continuum_matches_sed` | raw | yes | CLOUDY was illuminated by the intended SED shape. |
-| `rw|line_list_complete` | raw | yes | Every requested line comes out of CLOUDY. |
-| `rw|runtime_per_model` | raw | yes | The full grid fits in the computing budget. |
-| `rw|energy_balance_from_raw_output` | raw | yes | Energy is conserved, and the parser measured it correctly. |
+| `rw-cloudy_version_in_outputs` | raw | yes | Every model comes from the same CLOUDY version. |
+| `rw-abundance_echo` | raw | yes | CLOUDY used the intended gas-phase chemistry. |
+| `rw-line_raster_closure` | raw | | The line-only continuum holds at least the listed line fluxes (pumping removed). |
+| `rw-grain_abundance_file` | raw | yes | The dust mass is integrated over one cloud, once. |
+| `rw-incident_continuum_matches_sed` | raw | yes | CLOUDY was illuminated by the intended SED shape. |
+| `rw-line_list_complete` | raw | yes | Every requested line comes out of CLOUDY. |
+| `rw-runtime_per_model` | raw | yes | The full grid fits in the computing budget. |
+| `rw-energy_balance_from_raw_output` | raw | yes | Energy is conserved, and the parser measured it correctly. |
 
 The sections below group the checks by the physics they test. The symbols are those of
 [Parse HII](parse_hii.md): ${\rm col}_2$ is the incident field, ${\rm col}_3$ the transmitted one, ${\rm col}_4$ the
@@ -182,7 +182,7 @@ corpus. Outputs that do not end with *Cloudy exited OK* are listed for inspectio
 
 - *Pass*: $f_{\rm conv} > 99\%$, and no flag disagrees with its output.
 
-**`rw|cloudy_version_in_outputs`** *(blocking)*. Atomic data, grain opacities, line labels and default physics
+**`rw-cloudy_version_in_outputs`** *(blocking)*. Atomic data, grain opacities, line labels and default physics
 change between CLOUDY releases, so a grid run with two versions is not a single physical model. The banner of
 every kept main output must contain the required version: the `cloudy_version` of the charter, else the one
 recorded in the corpus, else the version required by CloudIA. Several thresholds of this page (e.g. the
@@ -190,7 +190,7 @@ recorded in the corpus, else the version required by CloudIA. Several thresholds
 
 - *Pass*: every output from the required version.
 
-**`rw|line_list_complete`** *(blocking)*. The emulator learns a line vector of fixed length and order, that of the
+**`rw-line_list_complete`** *(blocking)*. The emulator learns a line vector of fixed length and order, that of the
 master list (see [Line list](line_list.md)). CLOUDY may fail to find a requested line and leave it out of the
 output, which would shift every following line by one place. For every kept run the number of lines requested
 in the list file named by the deck must equal the number returned in the line output, and every returned flux
@@ -199,18 +199,18 @@ collected for inspection.
 
 - *Pass*: requested = returned, with valid fluxes, in every run.
 
-**`rw|grain_abundance_file`** *(blocking)*. The dust mass of a model is the sum over the zones of the dust mass
+**`rw-grain_abundance_file`** *(blocking)*. The dust mass of a model is the sum over the zones of the dust mass
 density times the zone thickness (see [Parse HII](parse_hii.md#4-derived-quantities)). The deck saves the
 density with the keyword `last`, i.e. for the last iteration only. Without it every iteration would be appended
 to the same file, and the integral would count the cloud as many times as there were iterations. The check
 verifies that each file holds exactly one block of zones: a single `#Depth … total` header, rows of constant
-width, at least two zones, depth strictly increasing from the illuminated face. A second block shows up as a
+width, at least one zone, depth strictly increasing from the illuminated face. A second block shows up as a
 depth that restarts from zero. The file must then be accepted by the integrator of the parser, with a finite
 and positive column of dust.
 
 - *Pass*: every file.
 
-**`rw|runtime_per_model`** *(blocking)*. A resource check rather than a physical one: the mean execution time
+**`rw-runtime_per_model`** *(blocking)*. A resource check rather than a physical one: the mean execution time
 of the kept runs, multiplied by the planned runs, gives the projected cost of the full grid. The budget is
 5400 core hours, i.e. about 45 s per model for the $432\,000$ models of the fiducial HII grid. It is meant to be
 run on a pilot subset, before launching the production grid. Without the planned runs the check is skipped.
@@ -247,7 +247,7 @@ check also confirms that the old nodes describe, as intended, the limit in which
 
 - *Pass*: both ratios $< 1\%$ for every metallicity.
 
-**`rw|incident_continuum_matches_sed`** *(blocking)*. The deck sets the intensity of the field through the
+**`rw-incident_continuum_matches_sed`** *(blocking)*. The deck sets the intensity of the field through the
 ionization parameter, so the absolute level of the incident spectrum is fixed by CLOUDY: what the run inherits
 from the SED file is only its **shape**. The check verifies that CLOUDY was illuminated by the file named in the
 `table SED` command of the deck, read as intended. The file is interpolated in log-log onto the CLOUDY mesh and
@@ -299,7 +299,7 @@ fraction are reported along with the worst models.
 
 - *Pass*: $\Delta_{\rm obs} \le 2\%$ for at least 95% of the graded models.
 
-**`rw|energy_balance_from_raw_output`** *(blocking)*. The global budget, recomputed from scratch on the continuum
+**`rw-energy_balance_from_raw_output`** *(blocking)*. The global budget, recomputed from scratch on the continuum
 output of every kept run:
 
 $$
@@ -363,12 +363,12 @@ $$
 \frac{F_{4959}}{F_{5007}} = \frac{A_{4959}}{A_{5007}}\,\frac{\lambda_{5007}}{\lambda_{4959}} = 0.346
 $$
 
-with the atomic data of CLOUDY C25 (the intrinsic ratio of the runs is 0.34594). The corpus carries the
-**emergent** lines, and the dust inside the cloud absorbs 4959 slightly more than 5007: in the dustiest models
-(high $U$, high metallicity) the emergent ratio is lower by up to ~1%. Nothing else can move this ratio, so the
-check is graded on the **worst** converged model, not on a median: a deviation beyond the dust effect means that a
-line was misidentified in the master list, mislabelled, blended with something else, or corrupted between CLOUDY
-and the corpus.
+with the atomic data of CLOUDY C25 (the intrinsic ratio of the runs is 0.34594). The corpus carries the **emergent**
+lines, and the dust inside the cloud absorbs 4959 slightly more than 5007: in the dustiest models (high $U$, high
+metallicity) the emergent ratio is lower by up to ~1%. Only the models with $F_{5007} \ge 10^{-3}\,{\rm H}\beta$ are
+graded. Nothing else can move this ratio, so the check is graded on the **worst** of them, not on a median: a
+deviation beyond the dust effect means that a line was misidentified in the master list, mislabelled, blended with
+something else, or corrupted between CLOUDY and the corpus.
 
 - *Pass*: worst model within 2% of 0.346.
 
@@ -428,24 +428,25 @@ grain continuum is pure dust emission, so in it any spike is a defect.
 
 - *Pass*: at most 1% of the (model, line) pairs flagged, separately for the two continua.
 
-**`rw|line_raster_closure`**. CLOUDY returns the lines in two forms: integrated, in the line list, and rasterized
+**`rw-line_raster_closure`**. CLOUDY returns the lines in two forms: integrated, in the line list, and rasterized
 on the continuum mesh, in the line-only column ${\rm col}_9$. The parser builds the nebular continuum by
 subtracting ${\rm col}_9$ from ${\rm col}_4$, which is correct only if ${\rm col}_9$ contains exactly the energy of
 the lines. For every listed line of every kept run, the energy of ${\rm col}_9$ is summed over $\pm 3$ bins
 around the line (energy of a cell: value times cell width in $\ln\lambda$) and divided by the sum of the listed
 fluxes of all the lines whose bins fall in the same window, to account for neighbouring lines that share it. The
 listed wavelengths are converted from air to vacuum before being placed on the mesh, and the continuum pumping
-of the resonance blends is removed from the listed fluxes as the parser does (`.pump`): the pumped part is
+of the pumped lines is removed from the listed fluxes as the parser does (`.pump`): the pumped part is
 stellar light scattered in the line, never in ${\rm col}_9$. The raster must hold at least the listed energy. It
 may hold more, for two reasons: ${\rm col}_9$ contains the lines that are not in the master list, and it is less
 attenuated by the dust inside the cloud than the emergent line list (for the hydrogen lines of a dusty model the
 raster sits within a few per cent of the **intrinsic** intensity). The upper side is therefore reported, for the
 lines above 10% of H$\beta$, and not graded. Beyond 10 μm ${\rm col}_9$ carries the lines net of the isotropic
 background (the CMB), the line list does not: at high redshift and low density the fine-structure lines differ
-by tens of per cent, so those wavelengths are not graded either. A deficit that remains points to continuum
-pumping of lines outside the `.pump` list (e.g. Si III] 1892 and C III] 1909 in old SSP nodes).
+by tens of per cent, so those wavelengths are not graded either. The removal of the pumping is exact only to 1–20% of
+the pumped part, because pumped and collisional photons are not transferred alike: a window that holds a line with a
+pumped share above 10% is therefore not graded, and these windows are counted in the report (`pump_dominated_windows`).
 
-- *Pass*: raster/listed $\ge 0.98$ for every line below 10 μm.
+- *Pass*: raster/listed $\ge 0.98$ for every line below 10 μm outside those windows.
 
 ### 6. Dust and chemistry
 
@@ -458,19 +459,18 @@ $$
 N_{\rm stop}\, s_k = \frac{(1 - f_{\rm esc})\, Q_H}{\alpha_B\, n_{\rm H}} ,
 $$
 
-in which the ionization parameter cancels. With a dust-to-gas ratio proportional to $\xi_d Z$, the dust mass per
-$M_\odot$ formed scales as
+in which the ionization parameter cancels. The decks give every H atom a dust mass $\xi_d\, m_Z(\zeta_O)$ (see
+[Sampling](gen_hii.md#derived-quantities)), so the dust mass per $M_\odot$ formed scales as
 
 $$
-\frac{M_d}{M_{\rm SSP}} \;\propto\; (1 - f_{\rm esc})\, \frac{Z}{Z_{\rm GC}}\, g(\xi_d)\, \frac{Q_H}{n_{\rm H}},
-\qquad g(\xi_d) = \frac{\xi_d}{\xi_{d,{\rm MW}}}
+\frac{M_d}{M_{\rm SSP}} \;\propto\; (1 - f_{\rm esc})\, \xi_d\, m_Z(\zeta_O)\, \frac{Q_H}{n_{\rm H}}
 $$
 
-with $Z(\zeta_O)$ and $g$ from the [chemistry module](abundances.md) and $Q_H$ from the SSP node of the model. The
-constant of proportionality ($\alpha_B$, the mean mass per H atom, the conversion between metal mass and grain
-mass) is not computed: it is fitted as the median residual, and the check grades the scatter around it. This
-tests at once the integration of the dust column, the normalisation $s_k$ and the grain scaling of the decks: a
-factor two from a duplicated block of zones, or a wrong $s_k$, would move whole groups of models off the relation.
+with $m_Z(\zeta_O)$, the metal mass per H atom, from the [chemistry module](abundances.md#5-grains)
+(`Chemistry.metal_mass_per_H`) and $Q_H$ from the SSP node of the model. The constant of proportionality ($1/\alpha_B$
+and the units) is not computed: it is fitted as the median residual, and the check grades the scatter around it. This
+tests at once the integration of the dust column, the normalisation $s_k$ and the grain scaling of the decks: a factor
+two from a duplicated block of zones, or a wrong $s_k$, would move whole groups of models off the relation.
 
 The relation is not exact. The cloud may stop at the ionization front (`stop pfrac`) or at the 1000 K floor before reaching
 $N_{\rm stop}$; at high $U$ dust competes with the gas for the ionizing photons and shrinks the ionized
@@ -480,7 +480,7 @@ the scatter is due to dust absorption.
 
 - *Pass*: at least 90% of the converged models within 0.2 dex of the fitted relation.
 
-**`rw|abundance_echo`** *(blocking)*. CLOUDY prints in its main output the gas-phase composition it actually used,
+**`rw-abundance_echo`** *(blocking)*. CLOUDY prints in its main output the gas-phase composition it actually used,
 after the `metals`, `element scale factor` and `metals deplete jenkins 2009` commands of the deck. The check reads
 this echo for every kept run and verifies:
 
@@ -562,7 +562,7 @@ $-2.5\,\log_{10}(2066/911.76) = 0.888$ dex between the band edges. The check ver
 
 - (a) **signs**: $0 < T_{\rm FUV} \le 1$ and $N_{\rm FUV} > 0$ for every converged model. The ionized layer cannot
   amplify the incident FUV, and always emits some FUV of its own (two-photon continuum, Ly$\alpha$);
-- (c) **spectral tilt**: in the models that transmit enough to matter, $T_{\rm FUV} > 10^{-2}$, $\log_{10} T(\lambda)$
+- (b) **spectral tilt**: in the models that transmit enough to matter, $T_{\rm FUV} > 10^{-2}$, $\log_{10} T(\lambda)$
   is fitted with a straight line in $\log_{10}\lambda$ across the band, and the tilt is the difference between
   its values at the red and blue edges,
 
@@ -583,7 +583,7 @@ $\Delta_{\rm tilt} = a\,L + b\,L^2$ (`fit_tilt_from_tfuv`, reported as `tilt_fro
 small, because at runtime the PDR $\beta$ is derived from $T_{\rm FUV}$ alone. The map used at runtime is not this
 one: the HII training fits the same map on its own corpus and stores it in the artifact (`tilt_from_tfuv`).
 
-- *Pass*: (a) for every model, the 99th percentile of $|\Delta_{\rm tilt}|$ $< 0.888$ dex, and the rms of the
+- *Pass*: (a) for every model; (b) the 99th percentile of $|\Delta_{\rm tilt}|$ $< 0.888$ dex, and the rms of the
   tilt around the fitted map $< 0.03$ dex.
 
 ---
@@ -599,7 +599,7 @@ verdict can always be traced back to the numbers that produced it.
 | `energy_balance` | Minimum absorbed fraction for a model to be graded | $2\times10^{-3}$ |
 | | Maximum observable excess | $0.02$ |
 | | Minimum fraction of graded models within it | $0.95$ |
-| `rw|energy_balance_from_raw_output` | Maximum median imbalance | $0.01$ |
+| `rw-energy_balance_from_raw_output` | Maximum median imbalance | $0.01$ |
 | | Maximum difference between stored and recomputed imbalance | $2\times10^{-3}$ |
 | `ionizing_photon_budget` | Maximum relative difference of $Q_H$ | $0.05$ |
 | `balmer_decrement` | Case B reference, maximum relative deviation | $2.86$, $0.05$ |
@@ -611,14 +611,14 @@ verdict can always be traced back to the numbers that produced it.
 | | Far-IR limit, window of the median ratio | $20\,\mu$m, $[0.1, 10]$ |
 | | Minimum passing fraction | $0.99$ |
 | `line_free_continua` | Spike excess, maximum flagged fraction | $0.10$, $0.01$ |
-| `rw|line_raster_closure` | Half window, maximum deficit, strong-line limit (reported), longest graded wavelength | $3$ bins, $0.02$, $0.1\,{\rm H}\beta$, 10 μm |
-| `oiii_doublet_ratio` | Reference, maximum relative deviation | $0.346$, $0.02$ |
+| `rw-line_raster_closure` | Half window, maximum deficit, strong-line limit (reported), longest graded wavelength, maximum pumped share of a graded line | $3$ bins, $0.02$, $0.1\,{\rm H}\beta$, 10 μm, $0.1$ |
+| `oiii_doublet_ratio` | Reference, maximum relative deviation, minimum $F_{5007}$ of a graded model | $0.346$, $0.02$, $10^{-3}\,{\rm H}\beta$ |
 | `dust_mass_scaling` | Maximum residual, minimum fraction within it | $0.2$ dex, $0.9$ |
 | `old_node_ionizing_output` | Ages, maximum $Q_H$ ratio to the youngest node | $70$, $100$ Myr, $0.01$ |
 | `escape_fraction_coverage` | Range, maximum gap, measured value of a cloud cut at its face | $[0, 0.9]$, $0.1$, $0.99$ |
 | `depletion(jk)_axis_coverage` | Minimum KS $p$-value | $0.01$ |
 | `fuv_terms` | Minimum $T_{\rm FUV}$ for the tilt, maximum tilt (99th percentile), maximum rms around the map | $10^{-2}$, $0.888$ dex, $0.03$ dex |
 | `transparency_outside_sed_support` | Tolerance on $T$ | $10^{-3}$ |
-| `rw|abundance_echo` | Elements, print step, He/H tolerance, pattern tolerance | $30$, $10^{-4}$ dex, $0.01$ dex, $10^{-3}$ dex |
-| `rw|incident_continuum_matches_sed` | Tolerance on the two shape numbers | $0.05$ |
-| `rw|runtime_per_model` | Budget | $5400$ core hours |
+| `rw-abundance_echo` | Elements, print step, He/H tolerance, pattern tolerance | $30$, $10^{-4}$ dex, $0.01$ dex, $10^{-3}$ dex |
+| `rw-incident_continuum_matches_sed` | Tolerance on the two shape numbers | $0.05$ |
+| `rw-runtime_per_model` | Budget | $5400$ core hours |

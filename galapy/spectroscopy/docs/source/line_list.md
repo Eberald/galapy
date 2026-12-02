@@ -19,7 +19,7 @@ One master list per sector, under `Nebular/Configs/Lines` of the dataset:
 | Sector | Master list | Emitted files | Lines | Pumped lines |
 | :--- | :--- | :--- | :--- | :--- |
 | `hii` | `hii_full.yaml` (`CLOUDY.HII_LINES_FILE`) | `hii_lines.dat`, `hii_pump.dat` | 72 | 55 (13 blends, 42 single lines) |
-| `pdr` | `pdr_full.yaml` (`CLOUDY.PDR_LINES_FILE`) | `pdr_lines.dat` (`pdr_pump.dat` if it declares a `pump` key) | 24 | 0 |
+| `pdr` | `pdr_full.yaml` (`CLOUDY.PDR_LINES_FILE`) | `pdr_lines.dat`, `pdr_pump.dat` | 24 | 7 (1 blend, 6 single lines) |
 
 The file carries the top-level key `lines`, holding one mapping per transition, and the optional key `pump`
 (see [Pumped resonance blends](#pumped-resonance-blends)):
@@ -49,9 +49,10 @@ label and wavelength exactly as they appear there (the unit is part of the print
 and mark the entry `verified: 'line_labels'`. A wrong label then is not caught by `galapy-gen-linelist`, but by
 CLOUDY itself at run time.
 
-The `dual_origin` group marks the transitions that appear in both master lists (`[CII] 158 μm`,
-`[NeII] 12.8 μm`, `[SiII] 34.8 μm`, plus the HI lines shared by the two sectors), i.e. the lines whose emission
-must be recombined across the HII and PDR sectors.
+The `dual_origin` group marks `[CII] 158 μm`, `[NeII] 12.8 μm` and `[SiII] 34.8 μm`, whose emission must be recombined
+across the HII and PDR sectors. They are not the only transitions in both master lists: the other shared lines (Hα, Hβ,
+Brα, Brγ, [O I] 6300, 63 and 145 μm, [N I] 5200, [Ne III] 15.5 and 36 μm, [S III] 18.7 and 33.5 μm, [S IV] 10.5 μm) keep
+the group of their species.
 
 ### Pumped resonance blends
 
@@ -116,7 +117,7 @@ usage: galapy-gen-linelist [-h] (--hii | --pdr) [--out OUT]
 | :--- | :--- |:-----------------------------------------------------------------------------------------------------------------|
 | `-h`, `--help` | None | Show help message and exit.                                                                                     |
 | `--hii` | None | Generate `hii_lines.dat` (and `hii_pump.dat`) from the HII master list (`hii_full.yaml`). |
-| `--pdr` | None | Generate `pdr_lines.dat` (and `pdr_pump.dat`, if the list has a `pump` key) from the PDR master list (`pdr_full.yaml`). |
+| `--pdr` | None | Generate `pdr_lines.dat` (and `pdr_pump.dat`) from the PDR master list (`pdr_full.yaml`). |
 | `--out` | `OUT` | Output directory of the `.dat` files. Created if missing. <br> Default: `data/lines` (`DEFAULT_OUT_DIR`). |
 
 `--hii` and `--pdr` form a **mutually exclusive, required** group: exactly one sector per invocation. The
@@ -234,10 +235,11 @@ order:
 2. the environment variable `CLOUDIA_LINELISTS`;
 3. `DEFAULT_OUT_DIR`, i.e. `data/lines`.
 
-A missing `{sector}_lines.dat` makes the job fail at staging time with `FileNotFoundError`, before CLOUDY is
-started — see [Running CLOUDY](run_hii.md#2-staging). The extra lists are instead copied **only when present**:
-a missing `hii_pump.dat` is not caught at staging, and the HII deck, which always saves the pump list, fails
-inside CLOUDY. Always generate the two files together, with the same `galapy-gen-linelist --hii --out <dir>`.
+A missing `{sector}_lines.dat` makes the job fail at staging time with `FileNotFoundError`, before CLOUDY is started —
+see [Running CLOUDY](run_hii.md#2-staging). The extra lists are instead copied **only when present**: a missing
+`hii_pump.dat` is not caught at staging, and the HII deck, which always saves the pump list, fails inside CLOUDY. The
+PDR template does not save its pump list yet, so `pdr_pump.dat` is staged but not used. Always generate the two files
+together, with the same `galapy-gen-linelist --hii --out <dir>`.
 
 ---
 
