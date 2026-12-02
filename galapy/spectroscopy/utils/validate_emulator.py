@@ -1759,6 +1759,30 @@ def energy(ctx, n_max=2048, tol=0.05, min_fraction=0.95):
         'summary': (f"within {tol:.0%}: {frac:.3f} (need {min_fraction}); within 1%: {np.mean(dev <= 0.01):.3f}; "
                     f"|dev| p50/p95/p99 {np.percentile(dev, 50):.4f}/{np.percentile(dev, 95):.4f}/{np.percentile(dev, 99):.4f}")}
 
+
+@check('Trans.', 'hii', title='emulated transmission against the one from the grid (reported)')
+def trans(ctx, n_max=4096, tol=0.1):
+    import galapy.internal.constants as CONST
+    rng = np.random.default_rng(ctx.args.seed)
+    rows = np.sort(rng.choice(len(ctx.X), size=min(n_max, len(ctx.X)), replace=False))
+    w = np.asarray(ctx.emu.wave_grid, float)
+    T, Tt = ctx.phys('trans', rows)[0], ctx.Y['trans'][rows]
+    a = np.abs(T - Tt)
+    h1, opt = (w >= 504.26) & (w < CONST.LyLimit), (w >= CONST.LyLimit) & (w < 1e4)
+    d_lyc = np.abs(T[:, h1].mean(1) - Tt[:, h1].mean(1))
+    q = lambda v: [round(float(x), 4) for x in np.percentile(v, (50, 90, 99))] if len(v) else None
+    fesc, (b0, b1) = ctx.col(EMUL.REGIME_INPUT)[rows], EMUL.REGIME_BLEND
+    bins = {f'f_esc < {b0:g}': fesc < b0, f'{b0:g} - {b1:g}': (fesc >= b0) & (fesc <= b1), f'f_esc > {b1:g}': fesc > b1}
+    stats = lambda m: {'n': int(m.sum()), f'fraction_cells_dT>{tol:g}': round(float(np.mean(a[m] > tol)), 5),
+                        'mean|dT|_912A-1um_p50_p90_p99': q(a[m][:, opt].mean(1)),
+                        '|d<T>|_504-912A_p50_p90_p99': q(d_lyc[m]), 'max|dT|_p50_p90_p99': q(a[m].max(1))}
+    det = {'n': int(rows.size), 'tolerance': tol, **stats(np.ones(rows.size, bool)),
+            'by_f_esc': {k: stats(m) for k, m in bins.items() if m.any()}}
+    return INFO, {**det, 'summary': (
+            f"cells |dT| > {tol:g}: {det[f'fraction_cells_dT>{tol:g}']:.3%}; |d<T>| 504-912 A p50/p90/p99 "
+            + '/'.join(f'{x:.3f}' for x in det['|d<T>|_504-912A_p50_p90_p99']) + "; max |dT| p50/p90/p99 "
+            + '/'.join(f'{x:.3f}' for x in det['max|dT|_p50_p90_p99']))}
+
 @check('Dust', 'hii', title='dust mass: RMSE(log10) < 10% and scaling as CLOUDY')
 def dust(ctx):
     from galapy.spectroscopy.utils.validate_grid import T as TG, _chemistry

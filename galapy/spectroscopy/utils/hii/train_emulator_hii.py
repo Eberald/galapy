@@ -399,8 +399,9 @@ def pca_rank(Y, var_target=0.9999, rel_floor=0.0, transform=None,
             Defaults to 0.9999.
         rel_floor (float, optional): Relative floor value for normalization to cap the relative
             range of values. Defaults to 0.0.
-        transform (callable, optional): Transformation function to be applied to target values
-            before computing PCA. Defaults to None.
+        transform (dict, optional): Transformation applied to the target values before computing
+            the PCA (target_transform); its 'sd_floor', if present, replaces EMUL.SD_FLOOR.
+            Defaults to None.
         offset (float, optional): Offset value added to the transformation of targets. Defaults
             to 0.0.
         fit_max (int, optional): Maximum number of data points to use for fitting the PCA model.
@@ -421,7 +422,7 @@ def pca_rank(Y, var_target=0.9999, rel_floor=0.0, transform=None,
     n, ch = len(Y), EMUL.PCA_CHUNK
     mu = sum(ytil(Y[i:i + ch]).sum(0) for i in range(0, n, ch)) / n
     sd = np.sqrt(sum(((ytil(Y[i:i + ch]) - mu) ** 2).sum(0) for i in range(0, n, ch)) / n)
-    sd = np.maximum(sd, EMUL.SD_FLOOR)
+    sd = np.maximum(sd, (transform or {}).get('sd_floor', EMUL.SD_FLOOR))  # trans: EMUL.TRANS_SD_FLOOR
     rows = (np.arange(n) if not fit_max or n <= fit_max
             else np.sort(np.random.default_rng(seed).choice(n, int(fit_max), replace=False)))
     z = np.concatenate([(ytil(Y[rows[i:i + ch]]) - mu) / sd for i in range(0, len(rows), ch)])
@@ -1182,12 +1183,16 @@ def main():
         k_granted.update(allocate_pca_budget({f: k for f, k in k_var.items() if regime_of(f)[1] == r},
                                              args.max_pca_components))
     # transform of trans (k_var above is on log10 T on purpose)
-    trans_transform = ({'kind': 'tau', 'tau_min': EMUL.TRANS_TAU_RANGE[0], 'tau_max': EMUL.TRANS_TAU_RANGE[1]}
-                       if EMUL.TRANS_TARGET == 'tau' else None)
+    # with the networks its own sd floor (EMUL.TRANS_SD_FLOOR); the SVGP alone (--no-neural) keeps EMUL.SD_FLOOR
+    trans_sd = EMUL.TRANS_SD_FLOOR if args.neural else EMUL.SD_FLOOR
+    trans_transform = ({'kind': 'tau', 'tau_min': EMUL.TRANS_TAU_RANGE[0], 'tau_max': EMUL.TRANS_TAU_RANGE[1],
+                        ** ({'sd_floor': trans_sd} if args.neural else {})} if EMUL.TRANS_TARGET == 'tau' else None)
     # energy constrain correction if yes
     if 'energy' not in Y:
         print("[hii-train] corpus without incident/sed_per_Msun: no energy family, no energy constraints")
-    print(f"[hii-train] constraints: trans as " + ('log10 tau, tau in [%g, %g]' % EMUL.TRANS_TAU_RANGE if trans_transform
+
+    print(f"[hii-train] constraints: trans as " + ('log10 tau, tau in [%g, %g]' % EMUL.TRANS_TAU_RANGE
+           + ( f', sd floor {trans_sd:g} dex' if args.neural else '') if trans_transform
           else 'log10 T') + "; energy family (odds of the absorbed fraction, c/a) for the energy balance; grain <= cont")
     print(f"[hii-train] settings: epochs {args.epochs}, batch {args.batch_size}, lr {args.lr:g}, "
           f"M {args.inducing} (PCA families) / {args.inducing_lines} (lines, scalars), seed {args.seed}")
@@ -1479,6 +1484,7 @@ def main():
                 'rel_floor_lyc': {f: lyc[f] for f in EMUL.WAVE_FAMS},
                 'lyman_limit_A': CONST.LyLimit,
                 'sd_floor': EMUL.SD_FLOOR,
+                **({'trans_sd_floor': trans_sd} if args.neural and trans_transform else {}),
                 'line_targets': args.line_targets,
                 'ratio_floor': args.ratio_floor if ratio_ref is not None else None,
                 'max_pca_components': args.max_pca_components,

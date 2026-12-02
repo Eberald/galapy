@@ -71,6 +71,8 @@ SD_FLOOR = 0.01     # minimum sd (dex) of the z-score
 # the transmission is emulated as log10 tau, tau = -ln T clipped to TRANS_TAU_RANGE, decoded as T = exp(-tau): T is
 # in (0, 1] by construction
 TRANS_TAU_RANGE = (1e-3, math.log(1e10))
+# sd floor (dex) of the z-score of log10 tau with the networks, in place of SD_FLOOR (--no-neural keeps SD_FLOOR)
+TRANS_SD_FLOOR = 0.3
 TRANS_TARGET = 'tau'         # for trans_target function in svgp.py
 # memory of the training on large dataset. The PCA of the wavelength
 # families (cont, grain, trans) is fitted on at most PCA_FIT_MAX training models drawn at random
