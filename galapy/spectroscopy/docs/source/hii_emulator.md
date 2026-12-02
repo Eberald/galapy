@@ -69,14 +69,16 @@ node in `tau_SSP`, linear in `Z_star`). They give the kernel the hardness of the
 The outputs are split into **families**, `EMUL.FAMILIES_HII`, each trained as one batch of independent SVGPs. With
 the regime experts (`EMUL.REGIME_EXPERTS = True`, the default) there are 11 of them: `trans` is replaced by its two
 experts `trans_opaque` and `trans_thin`, and the ionizing continuum gets the family `lyc` with its two experts
-(see *Regime experts* below). `EMUL.FAMILIES_HII_SINGLE` is the list without experts (8 families).
+see *Regime experts* below). `EMUL.FAMILIES_HII_SINGLE` is the list without experts (8 families). With the
+networks (section *6-bis*) only `lyc` is split: `EMUL.FAMILIES_HII_NEURAL` has 10 families, with a single `trans`;
+`--no-neural` keeps `EMUL.FAMILIES_HII`.
 
 | Family | Corpus dataset | Outputs | Compression | Inducing points |
 | :--- | :--- | :--- | :--- | :--- |
 | `lines` | `lines_emergent/fluxes` | one per line of the list | none | `--inducing-lines` |
 | `cont` | `continuum/nebular_emission_per_Msun` | PCA components | PCA | `--inducing` |
 | `grain` | `continuum/grain_diag_per_Msun` | PCA components | PCA | `--inducing` |
-| `trans_opaque`, `trans_thin` | `continuum/transmission`, emulated as $\log_{10}\tau$, $\tau = -\ln T$, on the models of each regime (`trans` without experts) | PCA components | PCA | `--inducing` |
+| `trans_opaque`, `trans_thin` | `continuum/transmission`, emulated as $\log_{10}\tau$, $\tau = -\ln T$, on the models of each regime (`trans` without experts and with the networks) | PCA components | PCA | `--inducing` |
 | `lyc_opaque`, `lyc_thin` | nebular continuum below the Lyman limit (911.76 Å), floored at $10^{-5}$ of the peak of the whole continuum, on the models of each regime | PCA components | PCA | `--inducing` |
 | `dust` | `dust_mass_per_Msun` | 1 | none | `--inducing-lines` |
 | `fuv_t` | `T_fuv_hii` | 1 | none | `--inducing-lines` |
@@ -137,7 +139,7 @@ usage: galapy-train-hii [-h] [--corpus CORPUS] [--out OUT] [--meta META] [--indu
 | `--no-neural` | None | Train the SVGP alone, without the network ensemble for the mean (section *6-bis*). <br> Default: neural (`EMUL.NEURAL = True`). |
 | `--nn-folds` | `NN_FOLDS` | Networks per family = folds of clouds of the out-of-fold residuals. <br> Default: `5`. |
 | `--nn-width` / `--nn-depth` | `NN_WIDTH` / `NN_DEPTH` | Units per hidden layer and hidden layers of every network. <br> Default: `256` / `4`. |
-| `--nn-epochs` | `NN_EPOCHS` | Epochs of every network (one-cycle schedule); the weights kept are those of the best epoch on the calibration clouds. <br> Default: `150`. |
+| `--nn-epochs` | `NN_EPOCHS` | Epochs of every network (one-cycle schedule; the networks of a regime expert get the same optimizer steps as the full training, `EMUL.REGIME_EQUAL_STEPS`); the weights kept are those of the best epoch on the stopping set (`EMUL.NN_EARLY_STOP`). <br> Default: `150`. |
 | `--nn-lr` / `--nn-batch` | `NN_LR` / `NN_BATCH` | Peak learning rate and batch size of the networks. <br> Default: `2e-3` / `1024`. |
 | `--pca-fit-max` | `PCA_FIT_MAX` | Maximum number of training models the PCA of `cont`, `grain` and `trans` is fitted on, drawn at random with `--seed` (`0` = all). Mean, sd and PC scores use every training model. <br> Default: `100000` (`EMUL.PCA_FIT_MAX`). |
 | `--no-memory-check` | None | Train even if the estimated peak memory exceeds 85% of the memory available to the job (see *Memory* below). |
@@ -204,7 +206,11 @@ mean and standard deviation of every column over the training models. The floor 
 goes to zero: a transparent/opaque transition is a jump of $-\log_{10} f_{\rm rel}$ dex, which a stationary
 kernel smooths over, so the floor is as high as the physics allows. The continua keep $10^{-10}$ because their radio tail spans many decades, except below
 the Lyman limit, where the nebular continuum gets $10^{-5}$ (`--rel-floor-lyc`). The minimum standard deviation of
-0.01 dex keeps a nearly constant column from blowing numerical noise up to unit variance.
+0.01 dex keeps a nearly constant column from blowing numerical noise up to unit variance. With the networks the
+transmission uses 0.3 dex (`EMUL.TRANS_SD_FLOOR`, `sd_floor` of its transform, `trans_sd_floor` in the manifest):
+in 70-80% of its cells the cloud is transparent and $\tau$ sits at $\tau_{\min}$ in almost every model, and 0.01 dex
+would turn changes of $\sim10^{-5}$ in $T$ into unit-variance targets that the PCA and the networks fit as signal;
+the cells with a real spread ($\sim 1$ dex) are scaled as before. `--no-neural` keeps 0.01 dex.
 
 **The transmission as optical depth.** $\log_{10} T$ has no upper bound, and an emulator of it returned $T > 1$
 in 4.5% of the holdout cells and in 70% of the models (up to $T = 8.8$). The transmission is therefore emulated as
@@ -284,13 +290,16 @@ With `EMUL.REGIME_EXPERTS = True`:
   by the optical/IR continuum; it is floored at `EMUL.REL_FLOOR_LYC['cont']` ($10^{-5}$) of the peak of the
   **whole** continuum of the model (an opaque cloud has no flux below 912 Å, so a floor relative to its own peak
   would not exist). `cont` keeps the whole grid;
-- every family of `EMUL.REGIME_FAMS` (`trans`, `lyc`) is trained as two experts, on the models whose input
+- every family of `EMUL.REGIME_FAMS` (`trans`, `lyc`; with the networks `EMUL.REGIME_FAMS_NEURAL`, `lyc` only:
+  one `trans` with the loss weighted by the PCA variance matches its two experts) is trained as two experts, on the
+  models whose input
   `EMUL.REGIME_INPUT` ($f_{\rm esc}$) is in the overlapping ranges of `EMUL.REGIMES`: `opaque` for
   $f_{\rm esc} < 0.10$, `thin` for $f_{\rm esc} > 0.005$. A wider opaque range spreads its inducing points on thin
   clouds and loses accuracy (searched: opaque $< 0.1, 0.2, 0.3$, thin $> 0.02, 0.005$);
 - an expert sees fewer models, so with the same epochs it would make fewer optimizer steps: with
   `EMUL.REGIME_EQUAL_STEPS` its epochs are $\text{epochs} \times N_{\rm train} / N_{\rm train, regime}$, and its
-  evaluation period scales in the same way (`epochs_per_family` in the manifest);
+  evaluation period scales in the same way (`epochs_per_family` in the manifest); the networks of an expert get the
+  same rule on `--nn-epochs` (`nn_epochs_per_family`);
 - each expert has its own PCA, its own best checkpoint, and its own calibration, on the models of its regime;
 - with fewer than `EMUL.REGIME_MIN_MODELS` (2000) training models in a regime, the experts are switched off for that
   training (single `trans`, no `lyc`).
@@ -402,7 +411,12 @@ mean of the GP. The training of a family (module `galapy.spectroscopy.neural`):
 
 1. the training clouds are dealt in $K$ folds (`--nn-folds`, all the models of a cloud in the same fold);
 2. network $j$ (`--nn-depth` hidden layers of `--nn-width` units, SiLU, AdamW with a one-cycle learning rate) is
-   trained on the clouds outside fold $j$, with early stopping on the calibration clouds;
+   trained on the clouds outside fold $j$, with early stopping on fold $j$ itself (`EMUL.NN_EARLY_STOP = 'fold'`,
+   clouds it never sees; `'calib'` stops on the calibration clouds), so the calibration clouds are seen by no
+   network. The loss is the MSE of the targets; in the families of `EMUL.NN_LOSS_WEIGHTED` (`cont`, `grain`,
+   `trans`) every PCA component is weighted by its variance, ${\rm score\_sd}_k^2$ (normalized to mean 1), so the
+   loss is the error of the z-scored spectrum and not of the whitened scores; lines, scalars and the `lyc` experts
+   keep equal weights;
 3. every training model gets the prediction of the network that has not seen it (**out-of-fold**): on its own rows a
    network errs about half as much as on new models, and a GP trained on in-sample residuals would give a sigma that
    is too small;
@@ -412,7 +426,10 @@ mean of the GP. The training of a family (module `galapy.spectroscopy.neural`):
    residual, the explained variance of the neural is in the manifest (`neural.per_family`);
 5. the $K$ networks travel in the artifact (`families[<fam>]['nn']`, ~4.4 MB per family at 5 × 4×256); their mean is
    the prediction, their spread an uncertainty of the networks (`HIIEmulator.latent_uncertainty`, the acquisition of
-   the active learning together with the calibrated variance of the GP).
+   the active learning together with the calibrated variance of the GP). On the calibration clouds the log and the
+   configuration (`calib_ensemble`) give the identity MSE of one network = MSE of their mean + spread among them,
+   and $\sqrt{{\rm mean}/{\rm one}}$, the $s_k$ expected since the GP learns the out-of-fold residuals of one
+   network and the prediction uses the mean.
 
 The sigma of a neural family is the calibrated sigma of its GP, which models the residual and grows away from the
 data; the closed-form updates of the active learning (conjugate posterior of the inducing variables) apply unchanged
@@ -560,7 +577,14 @@ in $\log_{10}$, and returns numpy arrays:
 
 `lines_below_floor` flags 98% of the holdout lines that CLOUDY puts below the ratio floor and 0.002% of those
 above twice the floor. `predict_batch(theta, with_sigma=False)` returns the same means with sigma `None`, about
-3 times faster: for a sampler whose likelihood does not use the emulator sigma.
+3 times faster: for a sampler whose likelihood does not use the emulator sigma. With networks,
+`predict_batch(theta, gp=False)` returns the mean of the networks alone, the fastest mode: no GP of the residual
+(neither its correction of the mean nor the sigma, which is `None`), with the same decoding, experts, constraints and
+domain check. On the first networks + SVGP artifact (430k models, 8192 holdout models) lines, continuum and dust come
+out as with networks + GP within $10^{-4}$ dex, while the transmission loses the correction of its GP (cells with
+$\lvert\Delta T\rvert > 0.1$ from 0.15% to 0.22%); at 8 threads, one galaxy per call, it makes 176 galaxies/s against
+128 with the means only and 78 with the sigma (277, 223 and 119 at batch 64). The check `NN only` measures this cost on
+every artifact. An artifact trained with `--no-neural` has no networks, and `gp=False` raises `ValueError`.
 
 `tau_SSP` must sit on a node of the grid (within $10^{-4}$ dex), otherwise `ValueError`; `Z_star` is interpolated
 linearly between nodes, as GalaPy does for the CSP. The wavelength grid, the line names and their vacuum
@@ -639,13 +663,15 @@ full JSON of the details.
 | `crit_l` | | Accuracy of the critical lines (H$\alpha$, H$\beta$, [O III] 5007, [N II] 6584, [O II] 3726, 3729, C III] 1909) | worst RMSE of $\log_{10}$, on the holdout lines above $10^{-3}\,{\rm H}\beta$, $< \log_{10}1.20 = 0.0792$ dex (`EMUL.CRIT_LINE_MAX_DEX`); a warning for every line above $\log_{10}1.05 = 0.0212$ dex |
 | `OIII r` | | [O III] 4959/5007 of the emulator equals that of CLOUDY for the same model, which the independent GPs do not impose | median deviation from the CLOUDY ratio of the model $< 2\%$, on the points with [O III] 5007 $\ge 10^{-3}\,{\rm H}\beta$; the outliers ($> 2\%$) are reported: fraction, rate in the quintiles of every input, 10 worst models |
 | `Balmer` | | H$\alpha$/H$\beta$ follows Case B | median within 5% of 2.86, for $\log U = -3 \pm 0.25$, $z_{\rm CMB} \le 1$ |
-| `Calibr.` | yes | The calibrated sigma is honest | in every family `cov95` in $[0.90, 0.99]$ (`EMUL.COV95_RANGE`) and `cov68` in $[0.62, 0.82]$ (`EMUL.COV68_MIN`, `EMUL.COV68_MAX`); a regime expert on the holdout models of its regime |
+| `Calibr.` | yes | The calibrated sigma is honest | in every family `cov95` in $[0.90, 0.99]$ (`EMUL.COV95_RANGE`) and `cov68` in $[0.62, 0.82]$ (`EMUL.COV68_MIN`, `EMUL.COV68_MAX`); a regime expert on the holdout models of its regime; the 90% interval of both over a bootstrap of the clouds is reported (`cov68_ci90`, `cov95_ci90`) |
+| `Trans.` | | The emulated transmission against the grid | reported (status `INFO`): fraction of the cells with $\lvert\Delta T\rvert > 0.1$, mean $\lvert\Delta T\rvert$ 912 Å–1 µm, $\lvert\Delta\langle T\rangle\rvert$ 504–912 Å, largest $\lvert\Delta T\rvert$ per model, overall and in the $f_{\rm esc}$ bins of the experts |
 | `Energy` | | The emulated transmission and continuum close the energy budget of the incident SED as the grid does | $\ge 95\%$ of (up to 2048) points within 5% of the grid (the fraction within 1% is reported), and $-10^{-3} \le T \le 1 + 10^{-3}$ |
 | `Dust` | | Accuracy of the dust mass and its Strömgren scaling $M_d \propto (1 - f_{\rm esc})\,\xi_d\, m_Z\, Q_H / n_H$ | RMSE $< \log_{10}1.10 = 0.0414$ dex, and the fraction of points within 0.2 dex of the scaling at most 0.02 below that of CLOUDY on the same models (CLOUDY itself follows it in about 80% of the models) |
 | `OOD` | | Inputs outside the training domain are rejected | `predict_batch` raises `ValueError` for every input moved 0.25 domain widths below or above the training domain, and accepts the in-domain models; the growth of the sigma out of the domain (median sigma at 0.25, 0.5, 1, 2 widths) is reported |
-| `Th.put` | | Speed on CPU | reported (status `INFO`, no threshold): galaxies/s with the sigma and with the means only, on the grid threads × batch |
+| `Th.put` | | Speed on CPU | reported (status `INFO`, no threshold): galaxies/s with the sigma, with the means only and, with networks, with the networks alone (`gp=False`), on the grid threads × batch |
+| `NN only` | | Accuracy of the networks alone | reported (status `INFO`; `SKIP` without networks): critical and median line RMSE, continuum bands, transmission and dust mass of `predict_batch(gp=False)` next to networks + GP, both against CLOUDY |
 | `Size` | | Size of the artifacts and memory at runtime | every file within the size budget of the training, and peak RSS $\le 2$ GiB to load the emulator and predict 20 batches of 8 |
-| `ARD` | | The lengthscales and the response to the inputs are physical | $\ell_{F_*}$ / median $\ell$ of `logU`, `lognH_HII`, `log_zeta_O` $\le 10$ for the sulfur lines; in $\ge 90\%$ of the scans (200 holdout points) S II/H$\alpha$ and S III/H$\alpha$ decrease with $F_*$, O32 increases and S II/H$\alpha$, O I/H$\alpha$ decrease with $f_{\rm esc}$ ($\xi_d$ reported); a step that touches a line at the training floor of the ratios (`lines_below_floor`) is not graded |
+| `ARD` | | The response to the inputs is physical | SVGP alone: $\ell_{F_*}$ / median $\ell$ of `logU`, `lognH_HII`, `log_zeta_O` $\le 10$ for the sulfur lines; with the networks (the GP models only their residual, its lengthscales are the smoothness of the residual, not a relevance): every global trend of S II/H$\alpha$, S III/H$\alpha$, O I/H$\alpha$, O32, N II/H$\alpha$ on every input within $0.05 + 0.10\,\lvert b_{\rm CLOUDY}\rvert$ dex of the CLOUDY one on the same holdout models (trends and local sensitivities reported in both modes); in $\ge 90\%$ of the scans (200 holdout points) S II/H$\alpha$ and S III/H$\alpha$ decrease with $F_*$, O32 increases and S II/H$\alpha$, O I/H$\alpha$ decrease with $f_{\rm esc}$ ($\xi_d$ reported); a step that touches a line at the training floor of the ratios (`lines_below_floor`) is not graded |
 | `Bins` | | Accuracy and calibration in every age node | `Calibr.` passes in every `tau_SSP` node; a node where `crit_l` fails (worst critical line above 20%) gives a warning |
 | `Midnodes` | | Interpolation in `Z_star` between the nodes | KS $p > 0.05$ of the line residuals and RMSE $\le 1.5\times$ that of the holdout (needs `--midnode-corpus`) |
 | `GPU` | | Same predictions on GPU and CPU | maximum relative difference $\le 10^{-4}$ on 64 points (`SKIP` without a GPU) |
@@ -721,9 +747,9 @@ frozen set, fraction, seed, number of training and holdout models, final holdout
 raw sigma, weighted explained variance of the PCA families); sigma calibration (file, fraction, number of models,
 families, estimator and quantile, the input-dependent sigma, and per family the median and maximum $s_k$ with the
 holdout `cov68`, `cov95` and fraction beyond $5\sigma$ before and after); the regime experts (`regimes`) and the
-epochs of every family (`epochs_per_family`); input keys and their training range (`x_min`, `x_max`, used by
+epochs of every family (`epochs_per_family`, and `nn_epochs_per_family` for the networks); input keys and their training range (`x_min`, `x_max`, used by
 `OOD` and `ARD`); inducing points; artifact paths and the $\Delta M$ each file could still take within the budget;
-floors, line targets and ratio floor, PCA settings and removed components (`dropped_pcs`); the constraints of the
+floors (`sd_floor`, `trans_sd_floor`), line targets and ratio floor, PCA settings and removed components (`dropped_pcs`); the constraints of the
 decoding (`constraints`: target of the transmission and $\tau$ range, energy family, $k$ range, grain $\le$
 continuum, energy rescaling); the map $T_{\rm FUV} \to$ FUV tilt fitted on the corpus (`tilt_from_tfuv`:
 $\Delta_{\rm tilt} = a\,L + b\,L^2$ with $L = -\log_{10} T_{\rm FUV}$, its rms and number of models; the same
