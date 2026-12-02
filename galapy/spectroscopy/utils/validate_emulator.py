@@ -1262,8 +1262,7 @@ def _available_cpus():
     except AttributeError:
         return os.cpu_count() or 1
 
-
-def throughput(ctx, threads=None, batches=None, min_time=0.5, min_calls=5, with_sigma=True):
+def throughput(ctx, threads=None, batches=None, min_time=0.5, min_calls=5, with_sigma=True, gp=True):
     """
     Measures the prediction speed of the emulator on a grid of torch thread counts x batch sizes.
 
@@ -1285,6 +1284,7 @@ def throughput(ctx, threads=None, batches=None, min_time=0.5, min_calls=5, with_
         min_time (float): minimum seconds of measurement per configuration.
         min_calls (int): minimum calls per configuration.
         with_sigma (bool): passed to the predict call (False: means only).
+        gp (bool): False passes gp=False to the predict call (the mean of the networks alone).
 
     Returns:
         dict: 'grid' {threads: {batch: ms_per_call, calls_per_s, rows_per_s, galaxies_per_s}}, 'eval_per_s_8_threads'
@@ -1302,6 +1302,7 @@ def throughput(ctx, threads=None, batches=None, min_time=0.5, min_calls=5, with_
     # one galaxy = one row per tau_SSP node (8 in the HII grid)
     rows_gal = len(getattr(ctx.emu, 'qh_nodes', {}).get('log_tau', ())) or 8
     grid, old = {}, torch.get_num_threads()
+    kw = {} if gp else {'gp': False}  # networks alone (an emulator without the option is not asked)
     try:
         for nt in threads:
             torch.set_num_threads(nt)
@@ -1309,10 +1310,10 @@ def throughput(ctx, threads=None, batches=None, min_time=0.5, min_calls=5, with_
             for b in batches:
                 theta = pool[:b]
                 for _ in range(3):
-                    call(theta, with_sigma=with_sigma)
+                    call(theta, with_sigma=with_sigma, **kw)
                 n, t0 = 0, time.perf_counter()
                 while n < min_calls or time.perf_counter() - t0 < min_time:
-                    call(theta, with_sigma=with_sigma)
+                    call(theta, with_sigma=with_sigma, **kw)
                     n += 1
                 dt = (time.perf_counter() - t0) / n
                 grid[nt][b] = {'ms_per_call': 1e3 * dt, 'calls_per_s': 1.0 / dt, 'rows_per_s': b / dt,
@@ -1847,28 +1848,85 @@ def ood(ctx, step=0.25):
                     f"{accepted}; sigma growth (reported): {g_status}"
                     + (f", weak in {', '.join(weak)}" if weak else ''))}
 
-@check('Th.put', 'hii', title='throughput on CPU: galaxies/s with sigma and with the means only (reported)')
+@check('Th.put', 'hii', title='throughput on CPU: galaxies/s with sigma, means only and networks only (reported)')
 def c_throughput(ctx):
     a = ctx.args
     args = (ctx, getattr(a, 'tp_threads', None), getattr(a, 'tp_batches', None), getattr(a, 'tp_min_time', 0.5))
     res, res_m = throughput(*args, with_sigma=True), throughput(*args, with_sigma=False)
+    # with networks: also the mean of the networks alone (predict_batch gp=False)
+    modes = [('with_sigma', res), ('means_only', res_m)]
+    if getattr(ctx.emu, 'neural', None):
+        modes.append(('networks_only', throughput(*args, with_sigma=False, gp=False)))
+
     md, txt = throughput_tables(res, res_m)
     print('\n'.join(f"[emul-val]   {line}" for line in txt), flush=True)
     t = res['reference_threads']
-    one = {k: r['grid'][t][8]['galaxies_per_s'] if 8 in r['grid'][t] else float('nan')
-           for k, r in (('with_sigma', res), ('means_only', res_m))}
-    many = {k: r['best'] for k, r in (('with_sigma', res), ('means_only', res_m))}
+    one = {k: r['grid'][t][8]['galaxies_per_s'] if 8 in r['grid'][t] else float('nan') for k, r in modes}
+    many = {k: r['best'] for k, r in modes}
+    if 'networks_only' in one:
+        print(f"[emul-val]   networks only: {one['networks_only']:.0f} galaxies/s at 1 galaxy per call ({t} thr), "
+            f"best {many['networks_only']['galaxies_per_s']:.0f} (batch {many['networks_only']['batch']})", flush=True)
+
     grid = lambda r: {f"{t_} threads": {f"B={b}": {k: round(v, 2) for k, v in row_b.items()} for b, row_b in row.items()}
                       for t_, row in r['grid'].items()}
     return INFO, {
-        'reference_threads': t, 'cpus_available': res['cpus_available'],
+        'reference_threads': t,
+        'cpus_available': res['cpus_available'],
         'galaxies_per_s_one_galaxy_per_call': {k: round(v, 1) for k, v in one.items()},
         'best': {k: {kk: round(vv, 2) for kk, vv in v.items()} for k, v in many.items()},
-        'grid': grid(res), 'grid_means_only': grid(res_m), 'markdown': md,
+        'grid': grid(res),
+        'grid_means_only': grid(res_m),
+        'markdown': md,
+        **({'grid_networks_only': grid(dict(modes)['networks_only'])} if 'networks_only' in one else {}),
         'summary': (f"1 galaxy per call ({t} thr): {one['with_sigma']:.0f} galaxies/s with sigma, "
                     f"{one['means_only']:.0f} means only; best {many['with_sigma']['galaxies_per_s']:.0f} with sigma "
                     f"(batch {many['with_sigma']['batch']}), {many['means_only']['galaxies_per_s']:.0f} means only "
-                    f"(batch {many['means_only']['batch']})")}
+                    f"(batch {many['means_only']['batch']})"
+                    + (f"; networks only {one['networks_only']:.0f} (1 galaxy per call), "
+                    f"{many['networks_only']['galaxies_per_s']:.0f} best" if 'networks_only' in one else ''))}
+
+
+@check('NN only', 'hii', title='mean of the networks alone (predict_batch gp=False) against networks + GP (reported)')
+def nn_only(ctx, n_max=4096):
+    import warnings
+    import galapy.internal.constants as CONST
+    if not getattr(ctx.emu, 'neural', None):
+        return SKIP, {'reason': 'artifact without networks (--no-neural): no networks-only mode'}
+
+    rng = np.random.default_rng(ctx.args.seed)
+    rows = np.sort(rng.choice(len(ctx.X), size=min(n_max, len(ctx.X)), replace=False))
+    th = _in_domain(ctx.emu, ctx.X[rows])
+    Y = {k: ctx.Y[k][rows] for k in ('lines', 'cont', 'trans', 'dust')}
+    hb = _hbeta_graded(ctx, rows) if _line_index(ctx, 'H_beta') is not None else 0.0
+    w = np.asarray(ctx.emu.wave_grid, float)
+    bands = {'<912A': w < CONST.LyLimit, '912A-1um': (w >= CONST.LyLimit) & (w < 1e4),
+            '1-1000um': (w >= 1e4) & (w <= 1e7)}
+    h1 = (w >= 504.26) & (w < CONST.LyLimit)
+    q = lambda v: [round(float(x), 4) for x in np.nanpercentile(v, (50, 90))]
+
+    def scores(out):
+        L, C, T, yl = out['lines_emergent'][0], out['continuum_nebular'][0], out['transmission'][0], Y['lines']
+        per_line = [rmse_dex(L[:, j], yl[:, j], (yl[:, j] > 0) & (L[:, j] > 0) & (yl[:, j] >= hb)) for j in range(L.shape[1])]
+        crit = [per_line[j] for j in (_line_index(ctx, n) for n in EMUL.CRITICAL_HII) if j is not None]
+        ok = (Y['cont'] > 1e-6 * Y['cont'].max(1, keepdims=True)) & (C > 0)
+        with np.errstate(all='ignore'), warnings.catch_warnings():
+            warnings.simplefilter('ignore', RuntimeWarning)            # models without graded cells in a band
+            r = np.where(ok, np.abs(np.log10(np.where(ok, C, 1) / np.where(ok, Y['cont'], 1))), np.nan)
+            d = np.log10(out['dust_mass_cloud'][0] / Y['dust'].ravel())
+            cont = {f'cont_med|dlog|_{b}_p50_p90': q(np.nanmedian(r[:, m], 1)) for b, m in bands.items()}
+        d_lyc = np.abs(T[:, h1].mean(1) - Y['trans'][:, h1].mean(1))
+        return {'lines_rmse_dex_median': round(float(np.nanmedian(per_line)), 4),
+                'critical_rmse_dex_worst': round(float(np.nanmax(crit)), 4), **cont,
+                'trans_cells_dT>0.1': round(float(np.mean(np.abs(T - Y['trans']) > 0.1)), 5),
+                'trans_|d<T>|_504-912A_p90': round(float(np.percentile(d_lyc, 90)), 4),
+                'dust_rmse_dex': round(float(np.sqrt(np.nanmean(d[np.isfinite(d)] ** 2))), 4)}
+
+    full, nn = (scores(ctx.emu.predict_batch(th, with_sigma=False, gp=g)) for g in (True, False))
+    pair = lambda k, f='.4f': f"{full[k]:{f}}/{nn[k]:{f}}"
+    return INFO, {'n': int(rows.size), 'networks_and_gp': full, 'networks_only': nn, 'summary': (
+            f"networks + GP / networks only: lines median {pair('lines_rmse_dex_median')} dex, worst critical "
+            f"{pair('critical_rmse_dex_worst')}; trans cells |dT| > 0.1 {pair('trans_cells_dT>0.1', '.3%')}; "
+            f"dust {pair('dust_rmse_dex')}")}
 
 @check('Size', 'hii', title='footprint of files and RAM at runtime')
 def c_footprint(ctx):

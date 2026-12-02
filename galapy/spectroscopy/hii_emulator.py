@@ -843,7 +843,7 @@ class HIIEmulator:
             return None
         return line_log_scale(self.qh_nodes, self.input_keys, theta_batch)
 
-    def predict_batch(self, theta_batch, with_sigma=True):
+    def predict_batch(self, theta_batch, with_sigma=True, gp=True):
         """
         Predicts values for a batch of input theta and produces predictions for all families as a
         numpy array on the CPU.
@@ -851,6 +851,8 @@ class HIIEmulator:
         Parameters:
         theta_batch (array-like): Batch of input theta values to be processed and predicted.
         with_sigma (bool): False returns only the means (sigma None), without the predictive variance.
+        gp (bool): False returns the mean of the networks alone, the fastest prediction: no correction of the mean
+            by the GP of the residual and no sigma (sigma None, as with_sigma=False). Needs an artifact with networks.
 
         Returns:
         dict: A dictionary containing predictions for all families in the dataset. Each key
@@ -881,10 +883,10 @@ class HIIEmulator:
                     rows[name] = sel
                     th = np.atleast_2d(np.asarray(theta_batch, dtype=float))[sel]
                     dec[name] = decode(self.prep[name], *fast_predict(self.cache[name], x[torch.as_tensor(sel)],
-                                                                      with_var=with_sigma),
+                                                                      with_var=with_sigma and gp, gp=gp),
                                        log_scale=self.log_scale(name, th))
                     continue
-                dec[name] = decode(self.prep[name], *fast_predict(self.cache[name], x, with_var=with_sigma),
+                dec[name] = decode(self.prep[name], *fast_predict(self.cache[name], x, with_var=with_sigma and gp, gp=gp),
                                    log_scale=self.log_scale(name, theta_batch))
         # experts -> trans and lyc, lyc -> cont below 912 A, before the constraints (which act on cont/trans)
         if w is not None:

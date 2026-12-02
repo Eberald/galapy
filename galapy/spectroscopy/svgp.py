@@ -235,7 +235,7 @@ def sigma_x_features(x, lo, hi):
     i, j = torch.triu_indices(x.shape[1], x.shape[1], device=x.device)           # pairs i <= j
     return torch.cat([torch.ones_like(xc[:, :1]), xc, xc[:, i] * xc[:, j]], 1)   # [1, x, x_i x_j]
 
-def fast_predict(cache, x, with_var=True):
+def fast_predict(cache, x, with_var=True, gp=True):
     """
     Computes the mean and variance of a Gaussian Process (GP) prediction at a new input point
     using pre-computed predictive cache quantities. This method is designed to be more efficient
@@ -264,6 +264,9 @@ def fast_predict(cache, x, with_var=True):
     with_var : bool, optional (default=True)
         Whether to compute and return the variance of the prediction or not. If set to False,
         only the mean is computed and returned, improving execution speed.
+    gp : bool, optional (default=True)
+        False: the mean of the networks alone (family with networks only), without the GP of the residual and
+        without the variance: the fastest prediction, with no sigma.
 
     Returns:
     mean : Tensor
@@ -272,6 +275,11 @@ def fast_predict(cache, x, with_var=True):
         Variance of the GP prediction at the input point(s), if `with_var` is True; otherwise,
         returns None.
     """
+    # networks alone: no kernel, no correction of the mean by the GP, no sigma
+    if not gp:
+        if 'nn' not in cache:
+            raise ValueError('gp=False needs a family with networks (an artifact trained without --no-neural)')
+        return nn_predict(cache['nn'], x)[0], None
     ls = cache['lengthscale'].to(x.device)                                                  # put lengthscale in device
     # |x/l - Z/l|^2 = |x/l|^2 + |Z/l|^2 - 2 (x/l).(Z/l) with Z/l and |Z/l|^2 from the cache
     if 'Zl' in cache:
