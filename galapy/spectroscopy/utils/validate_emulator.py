@@ -1965,9 +1965,162 @@ def _monotone_fraction(ratio, err, sign, flagged=None):
         ok |= flagged[:, 1:] | flagged[:, :-1]
     return float(np.mean(np.all(ok, axis=1)))
 
+# diagnostic ratios of the trends and of the sensitivities: numerator lines, denominator lines
+TREND_RATIOS = {'SII/Ha': (('SII_6716', 'SII_6731'), ('H_alpha',)), 'SIII/Ha': (('SIII_9069', 'SIII_9531'), ('H_alpha',)),
+                'OI/Ha': (('OI_6300',), ('H_alpha',)), 'O32': (('OIII_5007',), ('OII_3726', 'OII_3729')),
+                'NII/Ha': (('NII_6584',), ('H_alpha',))}
 
-@check('ARD', 'hii', title='sanity check in ARD and monotonic')
-def ard(ctx, min_fraction=0.9, max_ls_ratio=10.0):
+def _log_ratios(ctx, L):
+    """
+    Computes the log10 of the diagnostic line ratios in TREND_RATIOS from a set of line fluxes.
+
+    The lines of each ratio are searched in the master list of the emulator, with the species and
+    wavelengths given in EMUL.CRITICAL_HII and EMUL.SCAN_HII. The fluxes of the lines in the numerator
+    and in the denominator are summed before the ratio. Ratios with at least one line missing from the
+    master list are left out.
+
+    Parameters:
+    ctx: Context object
+        The context containing the emulator, used to build the catalogue of the emulated lines.
+    L: numpy.ndarray
+        Line fluxes in physical units (not log), shape (n_models, n_lines), with the columns in the order
+        of the master list. They can be either emulated or from CLOUDY.
+
+    Returns:
+    tuple
+        A tuple containing the following:
+        - A dictionary {ratio: array of shape (n_models,)} with the log10 of each available ratio. Values
+          are not finite (inf or nan, without warnings) where one of the summed fluxes is zero.
+        - A dictionary {line name: column index in L} for all the lines in TREND_RATIOS. The index is None
+          if the line is not in the master list.
+    """
+    cat, table = ctx.lines(), {**EMUL.CRITICAL_HII, **EMUL.SCAN_HII}
+    idx = {n: cat.find(*table[n]) for r in TREND_RATIOS.values() for n in r[0] + r[1]}
+    with np.errstate(divide='ignore', invalid='ignore'):
+        return ({r: np.log10(sum(L[:, idx[n]] for n in a) / sum(L[:, idx[n]] for n in b))
+                for r, (a, b) in TREND_RATIOS.items() if all(idx[n] is not None for n in a + b)}, idx)
+
+
+def _trends(ctx, lo, hi):
+    """
+    Computes the global linear trends of the diagnostic line ratios in TREND_RATIOS with the physical inputs,
+    from CLOUDY and from the emulator on the same holdout models.
+
+    For each ratio, log10(ratio) is fitted with a single least-squares linear model (intercept + all the inputs
+    together), with the inputs scaled to [0, 1] between lo and hi. Each slope is then the change of the ratio in
+    dex over the whole range of that input, with the other inputs fixed. Models are left out of the fit of a
+    ratio, for both CLOUDY and the emulator, if the ratio is not finite or if one of its lines is at the training
+    floor (lines_below_floor) in either of the two.
+
+    Parameters:
+    ctx: Context object
+        The context containing the emulator, the holdout inputs, the CLOUDY line fluxes and the predictions.
+    lo: numpy.ndarray
+        Lower limits of the inputs, in the order of the columns of ctx.X. Only the physical inputs
+        (emu.input_keys) are used, the SED descriptors in the last columns, if any, are ignored.
+    hi: numpy.ndarray
+        Upper limits of the inputs, same order as lo. An input with hi <= lo is shifted but not scaled.
+
+    Returns:
+    tuple
+        A tuple containing the following:
+        - A dictionary {ratio: {input: [b_cloudy, b_emulator]}} with the slopes in dex, rounded to 4 decimals.
+          Ratios without more valid models than fit coefficients (number of inputs + 1) are left out.
+        - A dictionary {ratio: number of models used in the fit}, which includes also the ratios left out of the
+          first dictionary for too few models.
+    """
+    from galapy.spectroscopy.hii_emulator import lines_below_floor
+    pred = ctx.phys('lines')[0]
+    (E, idx), (T, _) = _log_ratios(ctx, pred), _log_ratios(ctx, ctx.Y['lines'])
+    fl = lines_below_floor(ctx.emu.prep['lines'], pred) | lines_below_floor(ctx.emu.prep['lines'], ctx.Y['lines'])
+    n = len(ctx.emu.input_keys)
+    A = np.column_stack([np.ones(len(ctx.X)), (ctx.X[:, :n] - lo[:n]) / np.where(hi[:n] > lo[:n], hi[:n] - lo[:n], 1.0)])
+    out, used = {}, {}
+    for r in E:
+        ok = (np.isfinite(E[r]) & np.isfinite(T[r])
+                & ~np.any([fl[:, idx[m]] for m in TREND_RATIOS[r][0] + TREND_RATIOS[r][1]], axis=0))
+        used[r] = int(ok.sum())
+        if ok.sum() <= A.shape[1]:
+            continue
+        bT, bE = (np.linalg.lstsq(A[ok], v[r][ok], rcond=None)[0][1:] for v in (T, E))
+        out[r] = {k: [round(float(bT[m]), 4), round(float(bE[m]), 4)] for m, k in enumerate(ctx.emu.input_keys)}
+
+    return out, used
+
+def _trends_off(trends, tol):
+    """
+    Selects the trends from _trends for which the emulator does not reproduce the CLOUDY slope within the tolerance.
+
+    A (ratio, input) pair is selected if |b_emulator - b_cloudy| > tol[0] + tol[1] * |b_cloudy|.
+
+    Parameters:
+    trends: dict
+        Slopes in dex over the range of each input, {ratio: {input: [b_cloudy, b_emulator]}}, as in the first
+        output of _trends.
+    tol: tuple of float
+        Tolerance (absolute, relative): the absolute term is in dex, the relative one is a fraction of |b_cloudy|.
+
+    Returns:
+    dict
+        A dictionary {'ratio input': [b_cloudy, b_emulator]} with only the pairs out of tolerance. It is empty if
+        all the trends are reproduced.
+    """
+    return {f'{r} {k}': v for r, d in trends.items() for k, v in d.items() if
+            abs(v[1] - v[0]) > tol[0] + tol[1] * abs(v[0])}
+
+def _sensitivity(ctx, lo, hi, n_points=300, frac=0.02):
+
+    """
+    Computes the local sensitivity of the emulated diagnostic line ratios in TREND_RATIOS to each physical input.
+
+    For each input, the ratios are emulated (mean prediction: networks + GP) on a random subset of the holdout models,
+    with that input shifted by +/- frac of its range and the others fixed. The shifted values are clipped to [lo, hi],
+    so the difference is one-sided for models at the edge of the range. The sensitivity is the median over the models
+    of |d log10(ratio) / dx|, multiplied by the range of x. Differently from the slopes of _trends, it has no sign and
+    it is not compared with CLOUDY.
+
+    Parameters:
+    ctx: Context object
+        The context containing the emulator, the holdout inputs and the random seed (ctx.args.seed).
+    lo: numpy.ndarray
+        Lower limits of the inputs, in the order of the columns of ctx.X. Only the physical inputs
+        (emu.input_keys) are shifted, the SED descriptors in the last columns, if any, are kept fixed.
+    hi: numpy.ndarray
+        Upper limits of the inputs, same order as lo. The sensitivity to an input with hi <= lo is nan.
+    n_points: int, optional
+        Maximum number of holdout models used, drawn without replacement. Default is 300.
+    frac: float, optional
+        Step on each side of the central difference, as a fraction of the range of the input. Default is 0.02.
+
+    Returns:
+    dict
+        A dictionary {input: {ratio: sensitivity}} in dex over the whole range of the input, rounded to 4 decimals.
+        Inputs for which the prediction raises a ValueError are left out: these are the ones accepted only on a
+        table of nodes (tau_SSP).
+    """
+    rng = np.random.default_rng(ctx.args.seed)
+    base = ctx.X[rng.choice(len(ctx.X), size=min(n_points, len(ctx.X)), replace=False)]
+
+    def emulate(X):
+        mu, var = predict_gp(ctx.emu, X, chunk=4096)
+        return _log_ratios(ctx, physical(ctx.emu, 'lines', mu['lines'], var['lines'], X)[0])[0]
+
+    out = {}
+    for m, k in enumerate(ctx.emu.input_keys):
+        Xp, Xm = base.copy(), base.copy()
+        Xp[:, m] = np.minimum(base[:, m] + frac * (hi[m] - lo[m]), hi[m])
+        Xm[:, m] = np.maximum(base[:, m] - frac * (hi[m] - lo[m]), lo[m])
+        try:
+            P, M = emulate(Xp), emulate(Xm)
+        except ValueError:  # input on a table of nodes (Q_H of the SSP)
+            continue
+        dx = np.where(Xp[:, m] > Xm[:, m], Xp[:, m] - Xm[:, m], np.nan)
+        out[k] = {r: round(float(np.nanmedian(np.abs(P[r] - M[r]) / dx) * (hi[m] - lo[m])), 4) for r in P}
+    return out
+
+@ check('ARD', 'hii', title='physical responses: trends against CLOUDY (networks) or ARD lengthscales '
+                            '(SVGP alone), monotonic scans')
+def ard(ctx, min_fraction=0.9, max_ls_ratio=10.0, trend_tol=(0.05, 0.10)):
     missing = [k for k, v in EMUL.SCAN_HII.items() if ctx.lines().find(*v) is None]
     if missing:
         return SKIP, {'reason': f'lines to scan are not in master list: {missing}'}
@@ -1984,6 +2137,12 @@ def ard(ctx, min_fraction=0.9, max_ls_ratio=10.0):
     sulfur = [cat.find(*EMUL.SCAN_HII[k]) for k in ('SII_6716', 'SII_6731', 'SIII_9069', 'SIII_9531')]
     ratio_ls = [float(ls[j, f_star] / np.median(ls[j, active])) for j in sulfur if j is not None]
     a_ok = bool(ratio_ls) and all(np.isfinite(r) and r <= max_ls_ratio for r in ratio_ls)
+    # trends against CLOUDY: the criterion with the networks, reported with the SVGP alone
+    neural = bool(getattr(ctx.emu, 'neural', None))
+    trends, n_used = _trends(ctx, lo, hi)
+    off = _trends_off(trends, trend_tol)
+    if neural:
+        a_ok = bool(trends) and not off
     expect = {'F_star': {'SII/Ha': -1, 'SIII/Ha': -1},
               'f_esc_meas': {'O32': +1, 'SII/Ha': -1, 'OI/Ha': -1}}
     scans, ok = {}, a_ok
@@ -1998,14 +2157,28 @@ def ard(ctx, min_fraction=0.9, max_ls_ratio=10.0):
     scans['xi_d (reported)'] = {k: round(float(np.median(v[:, -1] - v[:, 0])), 4)
                                  for k, (v, *_rest) in xi.items()}       # was: for k, (v, _e) in xi.items()
     low = {f'{a}: {k}': v for a, d in scans.items() if 'reported' not in a for k, v in d.items() if v < min_fraction}
-    return (PASS if ok else FAIL), {'lengthscale_ratio_Fstar_over_active_sulfur': ratio_ls,
-                                    'max_ratio': max_ls_ratio, 'monotone_fraction': scans,
+    worst = max((abs(v[1] - v[0]) for d in trends.values() for v in d.values()), default=float('nan'))
+    return (PASS if ok else FAIL), {'criterion': 'trends against CLOUDY' if neural else 'ARD lengthscales',
+                                    'lengthscale_ratio_Fstar_over_active_sulfur': ratio_ls,
+                                    'lengthscale_note': ('GP of the residual of the networks: not a relevance, '
+                                            'not graded') if neural else 'graded',
+                                    'max_ratio': max_ls_ratio,
+                                    'trend_cloudy_vs_emulator': trends,
+                                    'trend_models_used': n_used,
+                                    'trend_tolerance_dex_rel': list(trend_tol),
+                                    'trend_outside_tolerance': off,
+                                    'sensitivity_dex_over_range': _sensitivity(ctx,lo,hi),
+                                    'monotone_fraction': scans,
                                     'min_fraction': min_fraction, 'flagged_point_fraction': flagged,
                                     'summary': (f"monotone fractions (steps at the ratio floor not graded): "
                                                 + ', '.join(f"{a} {k} {v}" for a, d in scans.items()
                                                             if 'reported' not in a for k, v in d.items())
                                                 + (f"; below {min_fraction}: {low}" if low else '')
-                                                + f"; lengthscale ratio max {max(ratio_ls, default=float('nan')):.2f} (<= {max_ls_ratio})")}
+                                                + (f"; trends vs CLOUDY worst |db| {worst:.3f} dex, "
+                                                    f"{len(off)} outside tolerance" + (
+                                                    f": {sorted(off)}" if off else ''))
+                                                + f"; lengthscale ratio max {max(ratio_ls, default=float('nan')):.2f} "
+                                                + (f"(not graded with the networks)" if neural else f"(<= {max_ls_ratio})"))}
 
 @check('Bins', 'hii', title='check per tau_ssp bins')
 def bins(ctx):
