@@ -1047,8 +1047,9 @@ def main():
                     'the out-of-fold residuals (default: %(default)s)')
     ap.add_argument('--nn-width', type=int, default=EMUL.NN_WIDTH, help='units per hidden layer (default: %(default)s)')
     ap.add_argument('--nn-depth', type=int, default=EMUL.NN_DEPTH, help='hidden layers (default: %(default)s)')
-    ap.add_argument('--nn-epochs', type=int, default=EMUL.NN_EPOCHS, help='epochs of every network; the weights '
-                    'kept are those of the best epoch on the calibration clouds (default: %(default)s)')
+    ap.add_argument('--nn-epochs', type=int, default=EMUL.NN_EPOCHS, help='epochs of every network (of an expert: '
+                    'scaled to the optimizer steps of the full training, EMUL.REGIME_EQUAL_STEPS); the weights kept '
+                    'are those of the best epoch on the stopping set, EMUL.NN_EARLY_STOP (default: %(default)s)')
     ap.add_argument('--nn-lr', type=float, default=EMUL.NN_LR, help='peak learning rate of the one-cycle schedule '
                     '(default: %(default)g)')
     ap.add_argument('--nn-batch', type=int, default=EMUL.NN_BATCH, help='batch size of the networks (default: %(default)s)')
@@ -1206,16 +1207,20 @@ def main():
 
     # epochs and evaluation period of each family; an expert (REGIME_EQUAL_STEPS) gets the optimizer steps
     # of the full training, epochs * n_train / n_train(regime), and the progress bar the cost of its own batches
-    epochs_of, eval_of = {}, {}
+    # The networks of an expert get the same rule on --nn-epochs
+    epochs_of, eval_of, nn_epochs_of = {}, {}, {}
     for fam, _, _ in FAM:
         n_f = max(int((tr & reg_rows[fam]).sum()), 1)
         epochs_of[fam] = (max(1, int(round(args.epochs * int(tr.sum()) / n_f)))
                           if regime_of(fam)[1] is not None and EMUL.REGIME_EQUAL_STEPS else args.epochs)
+        nn_epochs_of[fam] = (max(1, int(round(args.nn_epochs * int(tr.sum()) / n_f)))
+                             if regime_of(fam)[1] is not None and EMUL.REGIME_EQUAL_STEPS else args.nn_epochs)
         eval_of[fam] = max(1, int(round(args.eval_every * epochs_of[fam] / args.epochs)))
     regs = sorted({regime_of(f)[1] for f, _, _ in FAM} - {None})
     if regs:
         print(f"[hii-train] regime experts on {EMUL.REGIME_INPUT}: "
               + ", ".join(f"{f} {int((tr & reg_rows[f]).sum())} models {epochs_of[f]} epochs"
+                          + (f" (networks {nn_epochs_of[f]})" if args.neural else "")
                           for f, _, _ in FAM if regime_of(f)[1] is not None)
               + f"; blend over {EMUL.REGIME_BLEND}; lyc = cont below {CONST.LyLimit} A spliced into cont")
     # one progress bar for the whole training
@@ -1507,6 +1512,7 @@ def main():
                 'neural': ({'per_family': {k: extras[f'{k}_neural'] for k, _, _ in FAM if f'{k}_neural' in extras}}
                            if args.neural else None),
                 'epochs_per_family': epochs_of,
+                **({'nn_epochs_per_family': nn_epochs_of} if args.neural else {}),
                 'final_elbo': {k: extras[f'{k}_elbo_history'][-1] for k, _, _ in FAM},
                 }, indent = 2, default = str))
 
