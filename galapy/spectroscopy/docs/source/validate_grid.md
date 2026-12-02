@@ -284,8 +284,9 @@ $$
 = \texttt{reprocessing\_excess} - \texttt{lyc\_emit\_fraction}
 $$
 
-The diffuse Lyman continuum is left out on purpose. In the closed `sphere` geometry CLOUDY counts its inward half
-twice, a known excess that the parser corrects separately (see
+The diffuse Lyman continuum is left out on purpose. In the closed `sphere` geometry the gas is also ionized by the
+diffuse field of the far side of the shell (Hazy 1 §9.11, p. 113), energy not counted in ${\rm col}_2$, and the
+parser applies the closed-shell transfer to the Lyman continuum separately (see
 [Parse HII](parse_hii.md#4-derived-quantities)); the test makes sure that nothing else creates energy, in the
 part of the spectrum that the emulators actually learn. The test is one-sided: it guards against the spurious
 creation of energy (e.g. a double-counted component), which would inflate every emulated luminosity.

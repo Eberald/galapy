@@ -896,12 +896,12 @@ def main(argv=None):
     if hole.any():
         good = ~hole & (nebular > 0)
         nebular[hole] = np.exp(np.interp(np.log(wave[hole]), np.log(wave[good])[::-1], np.log(nebular[good])[::-1]))
-    # energy budget `sphere` counts twice the inward half of the diffuse Lyman continuum:
-    # scaled to the energy left by the emission at lambda >= 911.76 A
+    # energy budget of the raw columns, saved as diagnostic attributes only
     excess, absorbed_fraction, lyc_frac = reprocessing_budget(wave, col2, col3, col4) # saved for diagnostic on lyc
-    # sphere CLOUDY counts all the diffuse emission in the outward beam:  the inward half of the diffuse
-    # LyC leaves col4 unattenuated, while in a closed shell it crosses the cavity and then the whole cloud (transmission
-    # T). Emergent LyC = (outward + inward * T) ~ col4 * (1 + T)/2, cell by cell (outward ~ inward).
+    # sphere: CLOUDY puts the whole diffuse emission of each zone in the outward beam, attenuated by the rest of the
+    # cloud: col4 = 2 x outward half O. In a closed shell the inward half R crosses the cavity and the whole far side
+    # (transmission T): emergent = O + R*T = col4*(1 + T)/2 cell by cell, exact for thin (R ~ O) and opaque (R*T << O)
+    # clouds; sphere/open twins within 0.06 dex
     nebular[wave < CONST.LyLimit] *= 0.5 * (1.0 + support_safe_ratio(col2, col3)[wave < CONST.LyLimit])
     # Transmission
     transmission = support_safe_ratio(col2, col3)

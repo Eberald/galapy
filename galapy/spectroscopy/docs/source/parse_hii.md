@@ -183,10 +183,13 @@ filled by linear interpolation in $\ln L^{\rm neb}$ vs $\ln\lambda$ from the oth
 $L^{\rm neb} > 0$.
 
 *Diffuse Lyman continuum.* With `sphere` (closed geometry) CLOUDY counts all the diffuse emission in the
-outward beam (Hazy 1 §9.11, p. 113): the inward half of the diffuse Lyman continuum leaves ${\rm col}_4$ without
-attenuation, while in a closed shell it crosses the central cavity and then the whole cloud, with transmission
-$T_\lambda = {\rm col}_3/{\rm col}_2$. With the outward and inward halves about equal, the emergent continuum below
-the H threshold, $\lambda < 911.76$ Å (`CONST.LyLimit`), is
+outward beam (Hazy 1 §9.11, p. 113): each zone puts both halves of its emission in the outward beam, which is then
+attenuated by the rest of the cloud (`zone_startend.cpp`, `outwrd = 1`; `rt_continuum.cpp`, `ConEmitOut`), so
+${\rm col}_4 = 2\,O_\lambda$, twice the outward half. In a closed shell the inward half $R_\lambda$ crosses the
+central cavity and then the whole far side, with transmission $T_\lambda = {\rm col}_3/{\rm col}_2$: the emergent
+continuum is $O_\lambda + R_\lambda T_\lambda$. In thin clouds $R_\lambda \simeq O_\lambda$, in opaque ones
+$R_\lambda T_\lambda \ll O_\lambda$; in both limits, below the H threshold $\lambda < 911.76$ Å
+(`CONST.LyLimit`),
 
 $$
 L^{\rm neb}_\lambda \to L^{\rm neb}_\lambda \,\frac{1 + T_\lambda}{2},
@@ -194,13 +197,14 @@ L^{\rm neb}_\lambda \to L^{\rm neb}_\lambda \,\frac{1 + T_\lambda}{2},
 $$
 
 cell by cell ($T_\lambda = 1$, no correction, where ${\rm col}_2 = 0$); the emission at $\lambda \ge 911.76$ Å
-is left untouched. On 50 pilot models, compared with their open-geometry twin (outward ${\rm col}_4$ plus
-reflected ${\rm col}_6$ times $T_\lambda$, Hazy 1 §16.42.8, p. 201), the Lyman break
-$D_{912} = \log_{10}(\langle L\rangle_{913-1000\,Å} / \langle L\rangle_{830-911\,Å})$ is recovered within
-0.03 dex (median) and 0.12 dex (90th percentile). The former correction scaled the whole Lyman continuum by
-$\max(0, 1 - \texttt{reprocessing\_excess}/\texttt{lyc\_emit\_fraction})$: it set it to zero in 23% of the models,
-often for an energy excess outside the Lyman continuum (e.g. the CMB). In nearly opaque clouds ($f_{\rm esc} <
-0.05$) CLOUDY already attenuates the inward half, and $(1+T_\lambda)/2$ leaves some Lyman continuum in excess. The
+is left untouched. On 60 grid models (20 per bin $f_{\rm esc} < 0.02$, $0.02-0.10$, $\ge 0.10$), each also run as
+an open slab to get $R_\lambda$ (reflected continuum ${\rm col}_6 - {\rm col}_8$ minus the albedo times
+${\rm col}_2$, Hazy 1 §16.42.8, p. 201 and §16.42.21, p. 206), the rule recovers
+${\rm col}_4/2 + R_\lambda T_\lambda$ in the 850-912 Å band within 0.012 dex in the two lower bins and 0.06 dex
+above 0.10; the escaping H-ionizing photons (transmitted plus nebular) within 0.011 dex. The rule
+$2T_\lambda/(1+T_\lambda)$ misses by 0.3-19 dex (median of the bins). The open slab is not a closed-shell
+reference by itself: without the diffuse field of the far side the ionization front often does not cross the
+column (open $f_{\rm esc}$ below a tenth of the closed one in 14 of the 40 models with $f_{\rm esc} < 0.10$). The
 diagnostics below are computed on the raw columns, before this correction.
 
 **Transmission.** The fraction of the incident SED that crosses the cloud,
@@ -291,11 +295,11 @@ $$
 $$
 
 `reprocessing_excess` is signed: it is $0$ for a cloud that re-emits exactly what it absorbs, and positive when
-it emits more, as with the double-counted diffuse Lyman continuum of `sphere`. `absorbed_fraction` is the share
+it emits more, as with `sphere`, where the gas also absorbs the diffuse field of the far side of the shell
+(Hazy 1 §9.11, p. 113), energy not counted in ${\rm col}_2$. `absorbed_fraction` is the share
 of the incident energy (SED and CMB) absorbed by the cloud, and `lyc_emit_fraction` the diffuse Lyman continuum
-emitted, before its rescaling, in units of the absorbed energy. If $E_{\rm abs} \le 0$ the three values are
-`NaN`, $0$, `NaN`. They are stored as attributes, and the first and the last set the rescaling of the nebular
-continuum above.
+emitted, before the $(1+T_\lambda)/2$ correction, in units of the absorbed energy. If $E_{\rm abs} \le 0$ the three
+values are `NaN`, $0$, `NaN`. They are stored as attributes, as diagnostics only.
 
 !!! warning "The CMB in the per-$M_\odot$ outputs"
     The CMB is a field per unit area that does not scale with the stellar mass, while $s_k$ scales everything per
@@ -479,7 +483,7 @@ and its attributes:
 | `cmb_incident_ratio` | `float` | `''` | Incident energy of the CMB over the stellar one. |
 | `reprocessing_excess` | `float` | `''` | $(E_4 - E_{\rm abs}) / E_{\rm abs}$: emitted over absorbed energy, minus 1 (signed). |
 | `absorbed_fraction` | `float` | `''` | $E_{\rm abs} / E_2$: share of the incident energy (SED and CMB) absorbed by the cloud. |
-| `lyc_emit_fraction` | `float` | `''` | $E_4(\lambda < 911.76\ {\rm Å}) / E_{\rm abs}$, before the rescaling of the Lyman continuum. |
+| `lyc_emit_fraction` | `float` | `''` | $E_4(\lambda < 911.76\ {\rm Å}) / E_{\rm abs}$, before the $(1+T_\lambda)/2$ correction. |
 | `sed_support_A` | `float[2]` | `Angstrom` | $(\lambda_{\min}, \lambda_{\max})$ where the incident field (SED and CMB) is non-zero. |
 
 ### 2. Atomic writing
