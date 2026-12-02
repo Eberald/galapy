@@ -1371,11 +1371,14 @@ def main():
         if nn is not None:
             models[fam]['nn'] = {'states': nn['states'], 'config': nn['config']}
             mu_t, _ = latent_predict(m, Xz[te], device, likelihood=lik)
-            extras[f'{fam}_neural'] = neural_scores(nn, Yz, Yz_te, mu_t, Yz_te_orig)
+            extras[f'{fam}_neural'] = neural_scores(nn, Yz, Yz_te, mu_t, Yz_te_orig, weights=nn_w())
             h = extras[f'{fam}_neural']
             tqdm.write(f"[hii-train] neural {fam}: holdout rmse_z networks {h['rmse_z_te_networks']:.4f} -> networks + GP "
                        f"{h['rmse_z_te_networks_gp']:.4f}, explained {h['explained_te_networks']:.4f} -> "
-                       f"{h['explained_te_networks_gp']:.4f} (equal weight per output)")
+                       f"{h['explained_te_networks_gp']:.4f} (equal weight per output)"
+                       + (f" | loss-weighted rmse networks {h['rmse_w_te_networks']:.4f} -> networks + GP "
+                        f"{h['rmse_w_te_networks_gp']:.4f} (constant {h['rmse_w_te_constant']:.4f})"
+                        if 'rmse_w_te_networks' in h else ""))
 
         extras[f'{fam}_prep'] = prep
         extras[f'{fam}_elbo_history'] = hist

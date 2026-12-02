@@ -54,17 +54,18 @@ def cloud_folds(groups, k, seed):
 
 
 def _fit_one(Xt, Yt, Xv, Yv, width, depth,
-             epochs, lr, batch, weight_decay, seed):
+             epochs, lr, batch, weight_decay, seed, w=None):
     """
     Train one multilayer perceptron and keep the weights with the best
     validation mean squared error.
 
     The model is initialized with the supplied random seed, optimized with
     AdamW, and trained with a one-cycle learning-rate schedule. The training
-    objective is the mean squared error over all outputs. Targets are expected
+    objective is the mean squared error over all outputs, each output weighted by w
+    (normalized to mean 1; None = equal weights). Targets are expected
     to be whitened so that each output contributes on a comparable scale. When
     validation data is provided, the state from the epoch with the lowest
-    validation error is restored before returning. Without validation data, the
+    validation error (same weights) is restored before returning. Without validation data, the
     final epoch state is returned and the validation score is reported as NaN.
 
     Args:
@@ -82,6 +83,7 @@ def _fit_one(Xt, Yt, Xv, Yv, width, depth,
         batch (int): Mini-batch size used for training.
         weight_decay (float): Weight-decay coefficient used by AdamW.
         seed (int): Random seed used for model initialization and shuffling.
+        w (array-like or None): Weight of every output in the loss and in the validation error.
 
     Returns:
         tuple[torch.nn.Module, float]: The trained network in evaluation mode and
@@ -102,12 +104,16 @@ def _fit_one(Xt, Yt, Xv, Yv, width, depth,
                                                 final_div_factor=100)
     gen = torch.Generator().manual_seed(seed) # mix data, reproducible
     best, best_state = float('nan'), None     # best error and best_state weights
+    # weight of every output, mean 1 (1 everywhere = the plain MSE)
+    wt = torch.ones(Yt.shape[1], device=Xt.device) if w is None else (
+        torch.as_tensor(np.asarray(w) / np.mean(w), dtype=torch.float32, device=Xt.device))
+
     for _ in range(epochs):
         net.train()
         perm = torch.randperm(len(Xt), generator=gen).to(Xt.device)
         for i in range(0, len(Xt), batch):
             idx = perm[i:i + batch]
-            loss = torch.mean((net(Xt[idx]) - Yt[idx]) ** 2)  # MSE
+            loss = torch.mean(wt * (net(Xt[idx]) - Yt[idx]) ** 2)  # weighted MSE
             opt.zero_grad()
             loss.backward()
             opt.step()
@@ -115,7 +121,7 @@ def _fit_one(Xt, Yt, Xv, Yv, width, depth,
         if Xv is not None:
             net.eval()
             with torch.no_grad():
-                v = float(torch.mean((net(Xv) - Yv) ** 2))
+                v = float(torch.mean(wt * (net(Xv) - Yv) ** 2))
             if not best <= v:                       # also true at the first epoch (best is nan)
                 best, best_state = v, copy.deepcopy(net.state_dict())
     if best_state is not None:
@@ -420,7 +426,7 @@ def fit_family_networks(Xz_tr, Yz_tr, groups, Xz_te, Yz_te, Xz_cal=None, Yz_cal=
     else:
         # train
         nn = train_nn_ensemble(Xz_tr, Yz_tr, groups, device=device, seed=seed,
-                               select=(Xz_cal, Yz_cal) if Yz_cal is not None else None,
+                               select=(Xz_cal, Yz_cal) if Yz_cal is not None else None, loss_weights=loss_weights,
                                **{k: v for k, v in (settings or {}).items() if v is not None})
         if ckpt:
             torch.save(nn, ckpt + '.tmp')
@@ -492,7 +498,7 @@ def explained_per_output(res, ref):
     return 1.0 - np.mean(np.square(res), axis=0) / np.where(v > 1e-12, v, np.nan)
 
 
-def neural_scores(nn, res_tr, res_te, mu_te, Yz_te):
+def neural_scores(nn, res_tr, res_te, mu_te, Yz_te, weights=None):
     """
     Computes evaluation metrics for a neural-family ensemble after
     Gaussian-process correction.
@@ -509,6 +515,8 @@ def neural_scores(nn, res_tr, res_te, mu_te, Yz_te):
     correction.
     mu_te (array-like): Gaussian-process mean predictions for the holdout rows.
     Yz_te (array-like): Original holdout targets on the standardized target scale.
+    weights (array-like or None): loss weights of the outputs; given, the rmse_w_* entries report the weighted
+                                    errors too.
 
     Returns:
     dict: Holdout and training score summary containing the public configuration,
@@ -526,7 +534,17 @@ def neural_scores(nn, res_tr, res_te, mu_te, Yz_te):
     # rmse_z_train_out_of_fold : error on the training predictions out of fold
     # explained_te_networks : explained variation of the network predictions only
     # explained_te_networks_gp : explained variation of the network predictions after Gaussian-process correction
-    return {'config': {k: v for k, v in nn['config'].items() if k != 'calib_mse'},
-            'rmse_z_te_constant': rms(Yz_te), 'rmse_z_te_networks': rms(res_te),
-            'rmse_z_te_networks_gp': rms(res_te - mu_te), 'rmse_z_train_out_of_fold': rms(res_tr),
-            'explained_te_networks': ex(res_te), 'explained_te_networks_gp': ex(res_te - mu_te)}
+    out = {'config': {k: v for k, v in nn['config'].items() if k != 'stop_mse'},
+          'rmse_z_te_constant': rms(Yz_te), 'rmse_z_te_networks': rms(res_te),
+           'rmse_z_te_networks_gp': rms(res_te - mu_te), 'rmse_z_train_out_of_fold': rms(res_tr),
+           'explained_te_networks': ex(res_te), 'explained_te_networks_gp': ex(res_te - mu_te)}
+
+
+    # weighted loss: the same errors with the weights of the loss (the error that the networks minimize)
+    if weights is not None:
+        w = np.asarray(weights) / np.mean(weights)
+        rw = lambda a: float(np.sqrt(np.mean(w * np.square(a)))) if np.size(a) else float('nan')
+        out.update({'rmse_w_te_constant': rw(Yz_te), 'rmse_w_te_networks': rw(res_te),
+                    'rmse_w_te_networks_gp': rw(res_te - mu_te)})
+
+    return out
