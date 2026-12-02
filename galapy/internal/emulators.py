@@ -151,7 +151,12 @@ NEURAL = True
 NN_FOLDS = 5             # networks per family = folds of clouds (out-of-fold residuals)
 NN_WIDTH = 256           # 5 x 4x256 weigh ~4.4 MB per family (5 x 4x512 ~17 MB: the lines file would exceed 100 MiB)
 NN_DEPTH = 4
-NN_EPOCHS = 150          # one-cycle schedule; the weights kept are those of the best epoch on the calibration clouds
+NN_EPOCHS = 150          # one-cycle schedule; the weights kept are those of the best epoch on the stopping set
+# stopping set of network j: 'fold' = its own left-out fold of clouds (never in its trainin),
+# so the calibration clouds stay for the GP and the sigma; 'calib' = the calibration clouds
+NN_EARLY_STOP = 'fold'
+# families (base names) whose network loss weights every PCA component by its variance, score_sd^2
+NN_LOSS_WEIGHTED = ('cont', 'grain', 'trans')
 NN_LR = 2e-3
 NN_BATCH = 1024
 NN_WEIGHT_DECAY = 1e-6

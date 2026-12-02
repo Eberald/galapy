@@ -126,14 +126,16 @@ def _fit_one(Xt, Yt, Xv, Yv, width, depth,
 
 def train_nn_ensemble(Xz, Yz, groups, folds=None, width=None, depth=None,
                       epochs=None, lr=None, batch=None,
-                      weight_decay=None, device='cpu', seed=42, select=None):
+                      weight_decay=None, device='cpu', seed=42, select=None,
+                      loss_weights=None):
     """
     Train a neural-network ensemble using cloud-based cross-validation.
 
     Fits one network for each cloud fold while holding out the corresponding fold for
     out-of-fold prediction. The training process uses configured neural-emulator
-    defaults for any omitted hyperparameters and can use a separate calibration set
-    for early stopping. Trained network states are moved to CPU storage after fitting.
+    defaults for any omitted hyperparameters. Early stopping (EMUL.NN_EARLY_STOP): 'fold' stops network j on
+    its own left-out fold (the clouds it never sees), 'calib' on the separate set `select`.
+    Trained network states are moved to CPU storage after fitting.
     DEFAULTS = EMUL.NN*
 
     Parameters:
@@ -159,25 +161,33 @@ def train_nn_ensemble(Xz, Yz, groups, folds=None, width=None, depth=None,
         seed (int): Random seed used for fold construction and per-network
             initialization.
         select (tuple or None): Calibration inputs and targets used for early
-            stopping. The first element contains calibration inputs and the second
-            element contains calibration targets.
+            stopping when EMUL.NN_EARLY_STOP is 'calib'. The first element contains calibration inputs and the
+            second element contains calibration targets.
+        loss_weights (array-like or None): weight of every output in the loss (None = equal weights).
 
     Returns:
         dict: Ensemble training result containing CPU state dictionaries, the
-            resolved configuration, per-network calibration errors, and out-of-fold
-            predictions. {'states': K state dicts on the CPU, 'config': settings and the best calibration error of every network,
-           'oof': (n, d) out-of-fold prediction of every training model (float64)}.
+            resolved configuration, per-network stopping errors, and out-of-fold
+            predictions. {'states': K state dicts on the CPU, 'config': settings and the best error of every network
+            on its stopping set ('stop_mse'), 'oof': (n, d) out-of-fold prediction of every training model (float64)}.
 
     Raises:
         ValueError: If fewer than two clouds are available for constructing
             out-of-fold residuals.
     """
     # defaults
-    cfg = {'d_in': int(np.shape(Xz)[1]), 'd_out': int(np.shape(Yz)[1]),
-           'width': int(width or EMUL.NN_WIDTH), 'depth': int(depth or EMUL.NN_DEPTH),
-           'epochs': int(epochs or EMUL.NN_EPOCHS), 'lr': float(lr or EMUL.NN_LR),
+    cfg = {'d_in': int(np.shape(Xz)[1]),
+           'd_out': int(np.shape(Yz)[1]),
+           'width': int(width or EMUL.NN_WIDTH),
+           'depth': int(depth or EMUL.NN_DEPTH),
+           'epochs': int(epochs or EMUL.NN_EPOCHS),
+           'lr': float(lr or EMUL.NN_LR),
            'batch': int(batch or EMUL.NN_BATCH),
-           'weight_decay': float(EMUL.NN_WEIGHT_DECAY if weight_decay is None else weight_decay), 'seed': int(seed)}
+           'weight_decay': float(EMUL.NN_WEIGHT_DECAY if weight_decay is None else weight_decay),
+           'seed': int(seed),
+           'early_stop': EMUL.NN_EARLY_STOP,
+           'loss': 'equal' if loss_weights is None else 'weighted'
+           }
 
     # check folds
     n_groups = len(np.unique(np.asarray(groups)))
@@ -199,13 +209,15 @@ def train_nn_ensemble(Xz, Yz, groups, folds=None, width=None, depth=None,
     states, best = [], []
     for j in range(k):
         inside = torch.as_tensor(fold != j, device=device) # use for training data not in the fold j
+        if EMUL.NN_EARLY_STOP == 'fold':  # stop on the clouds of fold j, never seen by network j
+            Xv, Yv = X[~inside], Y[~inside]
         net, b = _fit_one(X[inside], Y[inside], Xv, Yv, cfg['width'], cfg['depth'], cfg['epochs'], cfg['lr'],
-                          cfg['batch'], cfg['weight_decay'], seed + j) # train
+                          cfg['batch'], cfg['weight_decay'], seed + j, w=loss_weights) # train
         with torch.no_grad():
             oof[fold == j] = net(X[~inside]).cpu().numpy() # nn make prevision on not seen lines
         states.append({n: t.detach().cpu().clone() for n, t in net.state_dict().items()})
         best.append(b)
-    cfg['calib_mse'] = best
+    cfg['stop_mse'] = best
     return {'states': states, 'config': cfg, 'oof': oof}
 
 

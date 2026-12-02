@@ -379,7 +379,7 @@ def fit_sigma_x(Xz, r, quantile=None, s_min=1.0, ridge=None, groups=None):
        intercept not penalized (the penalty only shrinks the x-dependence towards a constant);
     5) g = clip(phi beta): the variance factor exp(g) is bounded to EMUL.SIGMA_X_LOG_CLIP;
     6) global scale on the corrected residuals r / exp(g / 2), exactly as calibration_scale:
-       s_k = quantile_q(|r_corr|) / Phi^-1((1 + q) / 2), so the 95% coverage on these clouds is the target.
+       s_k = quantile_q(|r_corr|) / Phi^-1((1 + q) / 2), so the coverage q (default 0.90) on these clouds is the target.
 
     Parameters:
     Xz : (n, D) standardized GP inputs of the calibration models.
@@ -1009,6 +1009,29 @@ def _ks_p(r, n, rng):
         r = rng.choice(r, size=n, replace=False)
     return float(kstest(r, 'norm').pvalue) if r.size >= 20 else float('nan')
 
+def cloud_bootstrap_ci(abs_r, cloud, rng, n_boot=1000, level=0.90):
+    """
+    Interval of cov68 and cov95 resampling the CLOUDS with replacement: the models of a cloud are correlated, so the
+    independent units of the holdout are the clouds, not the models.
+
+    Parameters:
+    abs_r (ndarray): |normalized residuals|, shape (n_models, n_outputs).
+    cloud (ndarray): cloud index (0..n_clouds-1) of every model.
+    rng (numpy.random.Generator): generator of the resampling.
+    n_boot (int): bootstrap replicas.
+    level (float): central probability of the interval.
+
+    Returns:
+    tuple: ([lo, hi] of cov68, [lo, hi] of cov95).
+    """
+    n_c = int(cloud.max()) + 1
+    n = np.bincount(cloud, minlength=n_c) * abs_r.shape[1]                         # residuals per cloud
+    k68 = np.bincount(cloud, weights=(abs_r <= 1).sum(1), minlength=n_c)           # within 1 sigma per cloud
+    k95 = np.bincount(cloud, weights=(abs_r <= 1.96).sum(1), minlength=n_c)
+    idx = rng.integers(0, n_c, size=(n_boot, n_c))                                 # clouds drawn in every replica
+    q = [(1 - level) / 2, (1 + level) / 2]
+    ci = lambda k: [round(float(x), 4) for x in np.quantile(k[idx].sum(1) / n[idx].sum(1), q)]
+    return ci(k68), ci(k95)
 
 def calibration(ctx, rows=None, families=None, alpha=0.05):
     """
@@ -1023,7 +1046,9 @@ def calibration(ctx, rows=None, families=None, alpha=0.05):
 
     A Kolmogorov-Smirnov test of r against N(0, 1) per output (Bonferroni threshold alpha / n_output)
     is still reported, as information: with heavy tails and thousands of residuals it rejects
-    gaussianity for any sigma, so it is not the criterion.
+    gaussianity for any sigma, so it is not the criterion. Also as information, the 90% interval of cov68 and
+    cov95 from a bootstrap over the clouds (cloud_bootstrap_ci): a family at the edge of a band by chance has
+    an interval across the edge.
 
     Parameters:
     ctx: validation context (targets, mean and variance in the GP space, noise if requested).
@@ -1036,6 +1061,7 @@ def calibration(ctx, rows=None, families=None, alpha=0.05):
     and whether the family passes; plus the failing families and a summary string.
     """
     rng = np.random.default_rng(ctx.args.seed)
+    rng_ci = np.random.default_rng(ctx.args.seed + 1)  # bootstrap: own generator, the KS draws stay the same
     fams = families or list(ctx.mu)
     rows = slice(None) if rows is None else rows
     per, n_out, p_all, bad = {}, 0, [], []
@@ -1060,6 +1086,11 @@ def calibration(ctx, rows=None, families=None, alpha=0.05):
         ok = lo <= c95 <= hi and EMUL.COV68_MIN <= c68 <= EMUL.COV68_MAX
         det = {'cov68': round(c68, 4), 'cov95': round(c95, 4), 'out5': round(float(np.mean(np.abs(r) > 5)), 4),
                'ks_min_p': float(np.nanmin(p)) if np.isfinite(p).any() else None, 'pass': ok}
+
+        # 90% interval over the clouds (information; the criterion stays on cov68 / cov95)
+        cloud = np.unique([str(ctx.keys[i]).split('_')[2] for i in np.arange(len(ctx.X))[rows]], return_inverse = True)[1]
+        det['cov68_ci90'], det['cov95_ci90'] = cloud_bootstrap_ci(np.abs(r), cloud, rng_ci)
+        det['n_clouds'] = int(cloud.max()) + 1
 
         if f in noise and 'noise' not in ctx.emu.cache.get(f, {}):
             rn = (y - m) / np.sqrt(v + noise[f])
