@@ -1143,8 +1143,8 @@ def main():
                         'hi': X[tr, :n_in].max(0).tolist()}
 
     # families of emulators (name, PCA, offset)
-    # an expert exists when the targets of its base family do
-    FAM = tuple(f for f in EMUL.FAMILIES_HII if regime_of(f[0])[0] in Y)
+    # an expert exists when the targets of its base family do; with the networks only lyc has experts
+    FAM = tuple(f for f in (EMUL.FAMILIES_HII_NEURAL if args.neural else EMUL.FAMILIES_HII) if regime_of(f[0])[0] in Y)
     reg_rows = {fam: regime_mask(fam, EMUL.INPUT_KEYS_HII, X) for fam, _, _ in FAM}      # rows of each family
     small = {f: int((tr & reg_rows[f]).sum()) for f, _, _ in FAM
              if regime_of(f)[1] is not None and (tr & reg_rows[f]).sum() < EMUL.REGIME_MIN_MODELS}

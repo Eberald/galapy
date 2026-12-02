@@ -37,6 +37,8 @@ VECTOR_FAMS = ('lines', 'cont', 'grain', 'trans')   # families that get the rela
 #     its epochs are scaled to the steps of the full training.
 REGIME_EXPERTS = True
 REGIME_FAMS = ('trans', 'lyc')
+# with the networks (NEURAL) only the LyC continuum is split
+REGIME_FAMS_NEURAL = ('lyc',)
 REGIME_INPUT = 'f_esc_meas'
 REGIMES = {'opaque': (-math.inf, 0.10), 'thin': (0.005, math.inf)}  # open ranges of REGIME_INPUT of each expert
 REGIME_BLEND = (0.02, 0.10)
@@ -44,9 +46,15 @@ REGIME_EQUAL_STEPS = True
 REGIME_MIN_MODELS = 2000   # fewer training models in a regime: no experts in that training (single trans, no lyc)
 FAMILIES_HII_SINGLE = FAMILIES_HII
 if REGIME_EXPERTS:
-    FAMILIES_HII = (tuple(e for f in FAMILIES_HII
-                          for e in ([(f'{f[0]}_{r}',) + f[1:] for r in REGIMES] if f[0] in REGIME_FAMS else [f]))
-                    + tuple((f'lyc_{r}', True, 0.0) for r in REGIMES))
+    _with_experts = lambda fams: (tuple
+                                  (e for f in FAMILIES_HII_SINGLE for e in
+                                ([(f'{f[0]}_{r}',) + f[1:] for r in REGIMES] if f[0] in fams else [f]))
+                                + tuple((f'lyc_{r}', True, 0.0)
+                                        for r in REGIMES))
+    FAMILIES_HII = _with_experts(REGIME_FAMS)  # SVGP alone (--no-neural)
+    FAMILIES_HII_NEURAL = _with_experts(REGIME_FAMS_NEURAL)  # networks + SVGP
+else:
+    FAMILIES_HII_NEURAL = FAMILIES_HII
 
 #========================= PREPROCESSING OF THE TARGETS =========================
 LOG_FLOOR = 1e-35   # avoid -inf on null fluxes
