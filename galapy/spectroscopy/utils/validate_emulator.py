@@ -1522,7 +1522,7 @@ def gpu_matches_cpu(ctx, tol=0.2, max_flips=1e-4):
     gpu = ctx.sector['emulator_cls']().load(ctx.stem, device='cuda')
     call_c, call_g = (getattr(e, ctx.sector['predict']) for e in (ctx.emu, gpu))
     a, b = call_c(ctx.X[:64]), call_g(ctx.X[:64])
-    worst, flips, n = [], 0, 0
+    worst, flips, n = {}, 0, 0
     for k in a:
         if k == 'lines_below_floor':  # flags
             continue
