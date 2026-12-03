@@ -25,7 +25,8 @@ The constants of the emulators (inputs, families, floors, calibration, validatio
 
 !!! warning
     Training and inference need `torch`, `gpytorch` and `scikit-learn`, which are not dependencies of the core of
-    GalaPy. The artifacts are always saved on CPU: an emulator trained on a GPU is used without one.
+    GalaPy. The artifacts are always saved on CPU: an emulator trained on a GPU is used without one, and an emulator
+    trained on a CPU runs on a GPU (see *On a GPU* below).
 
 ---
 
@@ -617,6 +618,16 @@ otherwise `ValueError`; `Z_star` is interpolated
 linearly between nodes, as GalaPy does for the CSP. The wavelength grid, the line names and their vacuum
 wavelengths are attributes of the instance (`wave_grid`, `line_names`, `line_wavelengths_rest`).
 
+**On a GPU.** `HIIEmulator().load(stem, device='auto')` puts the emulator on the GPU when there is one, otherwise on
+the CPU; `device='cuda'` asks for it, and the default is the CPU (a sampler that forks its workers cannot use CUDA in
+them). Networks, GP and decoding (inverse PCA, powers of 10, blend of the experts, constraints) all run on the GPU, the
+decoding in float64 as on the CPU; only the lookups of the SSP nodes stay on the CPU. The outputs are the same numpy
+arrays, copied back at the end of the call; with `predict_batch(theta, to_numpy=False)` they stay on the GPU as
+tensors, for a likelihood computed there. The CPU and the GPU agree within a small fraction of the sigma (check `GPU`):
+the networks and the GP run in float32, whose rounding depends on the device. A GPU pays off on large batches: one
+galaxy (8 rows) is mostly the launch of many small operations. With `EMUL.ENERGY_RESCALE` (default `False`) the
+decoding stays on the CPU.
+
 !!! note "Speed"
     One galaxy spectrum needs the 8 `tau_SSP` nodes, i.e. a batch of 8 rows. The cost of a call is dominated by
     reading the cached matrices ($d \times M \times M$ per family) from memory, so up to some size a larger batch
@@ -702,7 +713,7 @@ produce them (the throughput grid) and the full JSON of the details.
 | `ARD` | | The response to the inputs is physical | SVGP alone: $\ell_{F_*}$ / median $\ell$ of `logU`, `lognH_HII`, `log_zeta_O` $\le 10$ for the sulfur lines; with the networks (the GP models only their residual, its lengthscales are the smoothness of the residual, not a relevance): every global trend of S II/H$\alpha$, S III/H$\alpha$, O I/H$\alpha$, O32, N II/H$\alpha$ on every input within $0.05 + 0.10\,\lvert b_{\rm CLOUDY}\rvert$ dex of the CLOUDY one on the same holdout models (trends and local sensitivities reported in both modes); in $\ge 90\%$ of the scans (200 holdout points) S II/H$\alpha$ and S III/H$\alpha$ decrease with $F_*$, O32 increases and S II/H$\alpha$, O I/H$\alpha$ decrease with $f_{\rm esc}$ ($\xi_d$ reported); a step that touches a line at the training floor of the ratios (`lines_below_floor`) is not graded |
 | `Bins` | | Accuracy and calibration in every age node | `Calibr.` passes in every `tau_SSP` node; a node where `crit_l` fails (worst critical line above 20%) gives a warning |
 | `Midnodes` | | Interpolation in `Z_star` between the nodes | KS $p > 0.05$ of the line residuals and RMSE $\le 1.5\times$ that of the holdout (needs `--midnode-corpus`) |
-| `GPU` | | Same predictions on GPU and CPU | maximum relative difference $\le 10^{-4}$ on 64 points (`SKIP` without a GPU) |
+| `GPU` | | Same predictions on GPU and CPU | $\lvert$GPU $-$ CPU$\rvert \le 0.2\sigma$ for every output on 64 points (1% of the value as $\sigma$ for the outputs without it), and at most $10^{-4}$ of the cells zero on one device only (`SKIP` without a GPU) |
 
 The checks decode the transmission, the continua and the energy fractions together, with the constraints of
 `predict_batch` (`HIIEmulator.physical_constrained`). The criterion of `Calibr.` matches the estimator of the training: with heavy-tailed residuals a calibrated `cov95`

@@ -777,6 +777,85 @@ def test_train_family_checkpoint_resume(tmp_path):
     m3, _, hist3, *_ = train_family(X, 2 * Y, ckpt=ck, **kw)
     assert len(hist3) == 4
 
+@pytest.mark.unit
+@pytest.mark.skipif(not torch.cuda.is_available(), reason='no GPU')
+def test_train_family_resumes_on_the_gpu(tmp_path):
+    from galapy.spectroscopy.utils.hii.train_emulator_hii import train_family
+    rng = np.random.default_rng(0)
+    X = rng.normal(size=(200, 3)).astype(np.float32)
+    Y = np.stack([np.sin(X[:, 0]), X[:, 1] * X[:, 2]], 1).astype(np.float32)
+    kw = dict(M=16, epochs=4, batch=50, lr=1e-2, device='cuda', seed=1, eval_every=2, select=(X[:40], Y[:40]))
+    ref = train_family(X, Y, **kw)[0].state_dict()
+
+    class Kill:
+        n = 0
+        def update(self, c):
+            self.n += 1
+            if self.n == 3:
+                raise KeyboardInterrupt
+    ck = str(tmp_path / 'lines.pt')
+    with pytest.raises(KeyboardInterrupt):
+        train_family(X, Y, progress=Kill(), ckpt=ck, **kw)
+    m = train_family(X, Y, ckpt=ck, **kw)[0].state_dict()
+    for k, v in ref.items():
+        assert torch.allclose(v, m[k], rtol=1e-3, atol=1e-3), k
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize('device', ['cpu', pytest.param('cuda', marks=pytest.mark.skipif(
+    not torch.cuda.is_available(), reason='no GPU'))])
+def test_decode_on_tensors_gives_the_numpy_predictions(hii_artifact, hii_artifact_regimes, device):
+    # the decode of the GPU (tensors): also run on CPU tensors, where every step must match the numpy one
+    import galapy.internal.emulators as EMUL
+    from galapy.spectroscopy.hii_emulator import HIIEmulator
+    from galapy.spectroscopy.svgp import prep_to_device
+    th = np.tile(np.array([-2.5, 2.0, -0.5, 3.0, 0.5, 0.0, 0.5, np.log10(2e6), np.log10(4e-3)]), (4, 1))
+    th[:, 5] = [0.01, 0.045, 0.6, 0.015]                                          # opaque, band, thin, opaque
+    for stem, _ in (hii_artifact, hii_artifact_regimes):
+        c, g = HIIEmulator().load(stem), HIIEmulator().load(stem, device=device)
+        assert c.prep_gpu is None and (g.prep_gpu is None) == (device == 'cpu')
+        if device == 'cpu':
+            g.prep_gpu = {n: prep_to_device(p, 'cpu') for n, p in g.prep.items()}
+        rtol = 1e-6 if device == 'cpu' else 1e-2
+        x_in = np.clip(th, c.domain['lo'], c.domain['hi'])                        # the first corpus has no opaque clouds
+        for x in (x_in, x_in[2:3], x_in[:1]):                                     # mixed, thin only, opaque only
+            for kw in ({}, {'with_sigma': False}) + (({'gp': False},) if c.neural else ()):
+                a, b = c.predict_batch(x, **kw), g.predict_batch(x, **kw)
+                t = g.predict_batch(x, to_numpy=False, **kw)
+                assert a.keys() == b.keys() == t.keys()
+                for k in a:
+                    for u, v, w in zip(*(q[k] if isinstance(q[k], tuple) else (q[k],) for q in (a, b, t))):
+                        assert (u is None) == (v is None) == (w is None)
+                        if u is None:
+                            continue
+                        assert isinstance(v, np.ndarray) and v.dtype == u.dtype and torch.is_tensor(w)
+                        np.testing.assert_allclose(v, u, rtol=rtol, err_msg=k)
+    assert HIIEmulator().load(stem, device='auto').device.type == ('cuda' if torch.cuda.is_available() else 'cpu')
+
+
+@pytest.mark.unit
+def test_gpu_check_compares_in_units_of_sigma(hii_artifact, monkeypatch):
+    import types
+    import galapy.spectroscopy.utils.validate_emulator as V
+    from galapy.spectroscopy.hii_emulator import HIIEmulator
+    e = HIIEmulator().load(hii_artifact[0])
+    X = np.array([[-2.0, 2.0, -0.5, 1.0, 0.4, 0.3, 0.5, np.log10(t), np.log10(0.004)] for t in TAUS])
+    monkeypatch.setattr(torch.cuda, 'is_available', lambda: True)
+
+    def run(shift):                                    # a 'GPU' emulator with the lines moved by shift sigma
+        class Gpu(HIIEmulator):
+            def load(self, stem, device=None):
+                return super().load(stem)
+            def predict_batch(self, theta):
+                out = super().predict_batch(theta)
+                m, s = out['lines_emergent']
+                return dict(out, lines_emergent=(m + shift * s, s))
+        return V.gpu_matches_cpu(types.SimpleNamespace(sector={'emulator_cls': Gpu, 'predict': 'predict_batch'},
+                                                       stem=hii_artifact[0], emu=e, X=X))
+    assert run(0.0)[0] == V.PASS
+    st, d = run(1.0)
+    assert st == V.FAIL and abs(d['max_diff_over_sigma']['lines_emergent'] - 1.0) < 1e-6
+
 
 @pytest.mark.unit
 def test_fuv_tilt_and_its_map_recover_known_values():
