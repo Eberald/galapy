@@ -824,7 +824,9 @@ def train_family(Xz, Yz, M, epochs, batch, lr, device, seed=42, test=None, eval_
         return (all(a.get(k) == fp[k] for k in ('n', 'n_out', 'M', 'epochs', 'batch'))
                 and all(np.isclose(a.get(k, np.nan), fp[k], rtol=1e-4, atol=1e-3) for k in ('y_sum', 'y_abs')))
     if ckpt is not None and os.path.isfile(ckpt):
-        c = torch.load(ckpt, map_location=device, weights_only=False)
+        # on the CPU: the state of the random generator and the step of Adam must stay there (load_state_dict moves
+        # the rest to the device of the parameters)
+        c = torch.load(ckpt, map_location='cpu', weights_only=False)
         if same_fp(c['fp']):
             model.load_state_dict(c['model'])
             likelihood.load_state_dict(c['likelihood'])
