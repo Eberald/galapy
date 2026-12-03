@@ -321,6 +321,55 @@ def fast_predict(cache, x, with_var=True, gp=True):
         var = var * torch.exp(g.clamp(*cache['var_x_clip']))                          # clip g and * exp(g)
     return mean, var.clamp_min(0.0)
 
+def array_module(a):
+    """
+    Return the array library that matches the type of the input.
+
+    This lets the same code run on PyTorch tensors (CPU or GPU) and on numpy
+    arrays, by calling the functions that the two libraries share (e.g. `exp`)
+    through the returned module.
+
+    Parameters:
+    a : torch.Tensor or numpy.ndarray
+        Array whose type selects the library. Only the type is checked: the
+        values are not read, copied or converted.
+
+    Returns:
+    module
+        `torch` if `a` is a tensor, `numpy` for anything else (scalars and
+        lists included).
+    """
+    return torch if torch.is_tensor(a) else np
+
+
+def prep_to_device(prep, device):
+    """
+    Move the preprocessing of a family to a device, as float64 tensors.
+
+    The dictionary is walked recursively (e.g. the nested `prep['pca']`) and every
+    numpy array is converted to a tensor on `device`, so that the decoding of the
+    predictions can run there, without going back to the CPU. The precision is
+    float64, as on the CPU, because the fluxes do not fit in the range of float32.
+
+    Parameters:
+    prep : dict
+        Preprocessing of a family, as used by `decode` (keys such as 'mu', 'sd',
+        'pca', 'offset'). Nested dictionaries are allowed.
+    device : torch.device or str
+        Device of the output tensors, e.g. `'cuda'` or `'cpu'`.
+
+    Returns:
+    dict
+        New dictionary with the same keys and nesting. Arrays of any numeric dtype
+        become float64 tensors; all the other values (scalars, strings, None, lists,
+        existing tensors) are passed through unchanged. The input dictionary is not
+        modified, but on the CPU the tensors share memory with the arrays that are
+        already float64.
+    """
+    if isinstance(prep, dict):
+        return {k: prep_to_device(v, device) for k, v in prep.items()}
+    return torch.as_tensor(prep, dtype=torch.float64, device=device) if isinstance(prep, np.ndarray) else prep
+
 def _matmul(a, b):
     """
     Computes the matrix multiplication of two numpy arrays using PyTorch.
@@ -342,7 +391,10 @@ def _matmul(a, b):
     Returns:
     np.ndarray
         The result of the matrix multiplication as a numpy array in float64.
+        Two tensors (decode on the GPU) are multiplied where they are, and the result is a tensor.
     """
+    if torch.is_tensor(a):
+        return a @ b
     a = torch.from_numpy(np.ascontiguousarray(a, dtype=np.float64))
     b = torch.from_numpy(np.ascontiguousarray(b, dtype=np.float64))
     return (a @ b).numpy()
@@ -385,10 +437,10 @@ def pca_decode(coeffs, components, pca_mean, mu, sd):
     - The function performs the inverse PCA computation followed by unnormalization
       and exponential transformation to reconstruct the field.
     """
-    z = _matmul(np.asarray(coeffs).T, components) + np.asarray(pca_mean)      # inverse PCA, (B, n_wl)
-    log_field = z * np.asarray(sd) + np.asarray(mu)                           # de-normalization
-    return np.power(10.0, log_field)
-
+    xp = array_module(components)
+    z = _matmul(xp.asarray(coeffs).T, components) + xp.asarray(pca_mean)  # inverse PCA, (B, n_wl)
+    log_field = z * xp.asarray(sd) + xp.asarray(mu)  # de-normalization
+    return 10.0 ** log_field
 def target_transform(transform, Y):
     """
     Transforms the target array Y based on the provided transformation settings.
@@ -458,7 +510,7 @@ def ratio_to_lines(t, var_t, ref, log_scale):
     Inverse of lines_to_ratio: mean and variance of log10 of the line fluxes from those of the targets.
     The GPs of the lines are independent, so the variance of a line is its own plus that of the reference.
     """
-    y_ref = t[:, ref] + np.asarray(log_scale, dtype=np.float64)
+    y_ref = t[:, ref] + log_scale
     y, v = t + y_ref[:, None], var_t + var_t[:, [ref]]
     y[:, ref], v[:, ref] = y_ref, var_t[:, ref]
     return y, v
@@ -485,22 +537,25 @@ def decode(prep, mean, var, log_scale=None):
         var (torch.Tensor): Predicted variance by the GP in the transformed space.
         log_scale (array-like, optional): log10 of the analytic scale of the reference line, one per
             input point. Required when prep['ratio'] is set (lines in ratio form, see lines_to_ratio).
+            With a prep on the GPU (prep_to_device) everything stays there, in float64, and the outputs are tensors.
 
     Returns:
         Tuple[np.ndarray, np.ndarray]: A tuple containing:
             - y (np.ndarray): Decoded mean in physical units.
             - sigma (np.ndarray): Decoded standard deviation in physical units.
     """
-    # from fast predict. in cpu
-    mu_z = mean.detach().cpu().numpy()      # (d, N)
+    xp = array_module(prep['mu'])  # numpy, or torch with a prep on the GPU
+    # from fast predict: to numpy on the cpu, or left on the GPU
+    latent = (lambda v: v.detach().double()) if xp is torch else (lambda v: v.detach().cpu().numpy())
+    mu_z = latent(mean)  # (d, N)
     #  var None (fast_predict with_var=False) : sigma None
-    var_z = None if var is None else var.detach().cpu().numpy().T    # (N, d)
+    var_z = None if var is None else latent(var).T  # (N, d)
     pca = prep['pca']
     #case of pca or not, different decode
     if pca is not None:
-        C = np.asarray(pca['components'])                               # (n_pc, n_wl)
+        C = xp.asarray(pca['components'])                               # (n_pc, n_wl)
         if 'score_sd' in pca:                                           # undo the whitening of the scores
-            s = np.asarray(pca['score_sd'])
+            s = xp.asarray(pca['score_sd'])
             mu_z, var_z = mu_z * s[:, None], (None if var_z is None else var_z * s ** 2)
         y = pca_decode(mu_z, C, pca['mean'], prep['mu'], prep['sd'])    # (N, n_wl)
         # C^2 squared once at load (HIIEmulator.load), the variance only when asked
@@ -508,29 +563,29 @@ def decode(prep, mean, var, log_scale=None):
             var_z = _matmul(var_z, pca['components_sq'] if 'components_sq' in pca else C ** 2)   # (N, n_wl)
         # variance not carried by the retained PCs (truncation + PCs removed after training), per wavelength
         if var_z is not None and 'resid_var' in pca:
-            var_z = var_z + np.asarray(pca['resid_var'])
+            var_z = var_z + xp.asarray(pca['resid_var'])
     elif prep.get('ratio') is not None:
         if log_scale is None:
             raise ValueError("[svgp] lines in ratio form: decode needs log_scale (log10 Q_H (1 - f_esc))")
-        sd = np.asarray(prep['sd'])
+        sd = xp.asarray(prep['sd'])
+        log_scale = np.asarray(log_scale, dtype=np.float64) if xp is np else torch.as_tensor(log_scale).to(mu_z)
         # without variance only the mean (sigma None)
-        ylog, vlog = ratio_to_lines(mu_z.T * sd + np.asarray(prep['mu']),
-                                    np.zeros_like(mu_z.T) if var_z is None else var_z * sd ** 2,
-                                    prep['ratio']['ref'], log_scale)
-        y = np.power(10.0, ylog)
+        ylog, vlog = ratio_to_lines(mu_z.T * sd + xp.asarray(prep['mu']), xp.zeros_like(mu_z.T)
+                                    if var_z is None else var_z * sd ** 2, prep['ratio']['ref'], log_scale)
+        y = 10.0 ** ylog
         off = float(prep.get('offset', 0.0))
-        return y - off, (None if var_z is None else np.log(10.0) * y * np.sqrt(vlog))
+        return y - off, (None if var_z is None else np.log(10.0) * y * xp.sqrt(vlog))
     else:
-        y = np.power(10.0, mu_z.T * np.asarray(prep['sd']) + np.asarray(prep['mu']))    # (N, d)
+        y = 10.0 ** (mu_z.T * xp.asarray(prep['sd']) + xp.asarray(prep['mu']))    # (N, d)
 
     # sigma None without variance
-    sig_log = None if var_z is None else np.sqrt(var_z) * np.asarray(prep['sd'])   # std deviation, multiply by sd away the training division
+    sig_log = None if var_z is None else xp.sqrt(var_z) * xp.asarray(prep['sd'])  # std deviation, multiply by sd away the training division
     off = float(prep.get('offset', 0.0))                # offset computed by training (if present)
     sig = None if sig_log is None else np.log(10.0) * y * sig_log
     # transmission emulated as log10 tau, so T = exp(-tau) in (0, 1], sigma_T = T sigma_tau
     tr = prep.get('transform')
     if tr and tr.get('kind') == 'tau':
-        T = np.exp(-(y - off))
+        T = xp.exp(-(y - off))
         return T, (None if sig is None else T * sig)
     return y - off, sig                                 # return mean and sigma
 

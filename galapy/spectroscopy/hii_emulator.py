@@ -1,13 +1,15 @@
 # Author: Enrico Veraldi
 # the implementation of the emulator for the HII regions (inference class)
 
+import copy
 import numpy as np
 import torch
 import gpytorch
 
 import galapy.internal.emulators as EMUL
 
-from galapy.spectroscopy.svgp import (BatchedSVGPS, load_artifacts, predictive_cache, fast_predict, decode)
+from galapy.spectroscopy.svgp import (BatchedSVGPS, load_artifacts, predictive_cache, fast_predict, decode,
+                                     array_module, prep_to_device)
 from galapy.spectroscopy.neural import nn_cache, nn_predict
 
 
@@ -219,13 +221,16 @@ def apply_constraints(tabs, qh_nodes, input_keys, theta_batch, out):
         return out
     import galapy.internal.emulators as EMUL
     th = np.atleast_2d(np.asarray(theta_batch, dtype=float))
-    it, lo, hi, w = _node_weights(qh_nodes, input_keys, th)
-    b = (1.0 - w)[:, None] * tabs['b'][it, lo] + w[:, None] * tabs['b'][it, hi]       # (n, nJ)
-    E = (1.0 - w) * tabs['E'][it, lo] + w * tabs['E'][it, hi]                          # (n,)
-    J = tabs['J']
+    # incident energy of every row, used only by the rescaling (numpy: predict_batch keeps it on the CPU)
+    if EMUL.ENERGY_RESCALE:
+        it, lo, hi, w = _node_weights(qh_nodes, input_keys, th)
+        b = (1.0 - w)[:, None] * tabs['b'][it, lo] + w[:, None] * tabs['b'][it, hi]  # (n, nJ)
+        E = (1.0 - w) * tabs['E'][it, lo] + w * tabs['E'][it, hi]  # (n,)
+        J = tabs['J']
+    xp = array_module(out['energy'][0])
     # energy scalars: odds of a and q = c / a
-    (odds, q), sig_e = np.asarray(out['energy'][0], float).T, out['energy'][1]
-    a = np.clip(odds / (1.0 + odds), EMUL.ENERGY_A_FLOOR, 1.0 - 1e-12)
+    (odds, q), sig_e = xp.asarray(out['energy'][0], dtype=xp.float64).T, out['energy'][1]
+    a = xp.clip(odds / (1.0 + odds), EMUL.ENERGY_A_FLOOR, 1.0 - 1e-12)
     c = q * a
     # T -> T^k only with EMUL.ENERGY_RESCALE True (default false)
     if EMUL.ENERGY_RESCALE and 'trans' in out:
@@ -249,15 +254,15 @@ def apply_constraints(tabs, qh_nodes, input_keys, theta_batch, out):
     if 'cont' in out:
         C, sC = out['cont']
         #  cont -> s cont only with EMUL.ENERGY_RESCALE True (default False); else: s = 1, grain <= cont applied
-        s = ((c * E / np.maximum(C[:, J] @ tabs['d'], 1e-300))[:, None] if EMUL.ENERGY_RESCALE
-             else np.ones((len(C), 1)))
+        s = (c * E / np.maximum(C[:, J] @ tabs['d'], 1e-300))[:, None] if EMUL.ENERGY_RESCALE else 1.0
         out['cont'] = (s * C, None if sC is None else s * sC)
         if 'grain' in out:
             G, sG = out['grain']
-            out['grain'] = (np.minimum(s * G, s * C), None if sG is None else s * sG)
-    sa = None if sig_e is None else np.asarray(sig_e, float)[:, 0] / (1.0 + odds) ** 2
-    sc = None if sig_e is None else c * np.hypot(np.asarray(sig_e, float)[:, 1] / q, sa / a)
-    out['energy'] = (np.column_stack([a, c]), None if sig_e is None else np.column_stack([sa, sc]))
+            out['grain'] = (xp.minimum(s * G, s * C), None if sG is None else s * sG)
+        sa = None if sig_e is None else xp.asarray(sig_e, dtype=xp.float64)[:, 0] / (1.0 + odds) ** 2
+        sc = None if sig_e is None else c * xp.hypot(xp.asarray(sig_e, dtype=xp.float64)[:, 1] / q, sa / a)
+        out['energy'] = (xp.column_stack([a, c]), None if sig_e is None else xp.column_stack([sa, sc]))
+
     return out
 
 def zero_lyc_floor(wave_grid, out):
@@ -285,12 +290,14 @@ def zero_lyc_floor(wave_grid, out):
         if f not in out or not rel:
             continue
         m, s = out[f]
-        thr = EMUL.LYC_ZERO_FACTOR * rel * m.max(1, keepdims=True)
-        m = m.copy()
-        m[:, lyc] = np.where(m[:, lyc] < thr, 0.0, m[:, lyc])
+        xp = array_module(m)
+        thr = EMUL.LYC_ZERO_FACTOR * rel * xp.amax(m, 1, keepdims=True)
+        m = copy.deepcopy(m)
+        m[:, lyc] = xp.where(m[:, lyc] < thr, 0.0, m[:, lyc])
         out[f] = (m, s)
     if 'cont' in out and 'grain' in out:
-        out['grain'] = (np.minimum(out['grain'][0], out['cont'][0]), out['grain'][1])
+        G, C = out['grain'][0], out['cont'][0]
+        out['grain'] = (array_module(C).minimum(G, C), out['grain'][1])
     return out
 
 def regime_of(name):
@@ -443,19 +450,20 @@ def blend_regimes(dec, w, wave_grid):
             dec[base] = o if o is not None else t
             continue
         (mO, sO), (mT, sT) = o, t
+        xp = array_module(mO)
         pos = (mO > 0) & (mT > 0)                                                           # 1)
-        m = np.where(pos, np.exp(w * np.log(np.where(pos, mO, 1.0)) + (1.0 - w) * np.log(np.where(pos, mT, 1.0))),
+        m = xp.where(pos, xp.exp(w * xp.log(xp.where(pos, mO, 1.0)) + (1.0 - w) * xp.log(xp.where(pos, mT, 1.0))),
                      w * mO + (1.0 - w) * mT)
         s = (None if sO is None or sT is None else                                          # 2)
-             np.sqrt(w * sO ** 2 + (1.0 - w) * sT ** 2 + w * (1.0 - w) * (mO - mT) ** 2))
+             xp.sqrt(w * sO ** 2 + (1.0 - w) * sT ** 2 + w * (1.0 - w) * (mO - mT) ** 2))
         dec[base] = (m, s)
     if 'lyc' in dec and 'cont' in dec:                                                      # 4)
         lyc = np.asarray(wave_grid, dtype=float) < CONST.LyLimit
         (mC, sC), (mL, sL) = dec['cont'], dec.pop('lyc')
-        mC = np.array(mC, copy=True)
+        mC = copy.deepcopy(mC)
         mC[:, lyc] = mL
         if sC is not None and sL is not None:
-            sC = np.array(sC, copy=True)
+            sC = copy.deepcopy(sC)
             sC[:, lyc] = sL
         dec['cont'] = (mC, sC)
     return dec
@@ -498,9 +506,10 @@ def fill_expert_rows(dec, rows, n):
         full = {}
         for k in names:
             idx = rows.get(k)
-            full[k] = [None if v is None else (np.asarray(v) if idx is None else
-                                               np.full((n,) + np.shape(v)[1:], np.nan, dtype=np.asarray(v).dtype))
-                       for v in dec[k]]
+            # (n, ...) array of v (same dtype, same device)
+            empty = lambda v: (v.new_full((n,) + tuple(v.shape[1:]), np.nan) if torch.is_tensor(v) else
+                                            +np.full((n,) + np.shape(v)[1:], np.nan, dtype=np.asarray(v).dtype))
+            full[k] = [None if v is None else (v if idx is None else empty(v)) for v in dec[k]]
             if idx is not None:
                 for j, v in enumerate(dec[k]):
                     if v is not None:
@@ -542,7 +551,7 @@ def lines_below_floor(prep, L):
     r = prep.get('ratio')
     if r is None:
         return np.zeros(np.shape(L), dtype=bool)
-    L = np.asarray(L, float)
+    L = array_module(L).asarray(L)
     flag = L < EMUL.LINE_FLOOR_FLAG_FACTOR * float(r['floor']) * L[:, [int(r['ref'])]]
     flag[:, int(r['ref'])] = False
     return flag
@@ -582,6 +591,7 @@ class HIIEmulator:
         self.input_keys = None
         self.qh_nodes = None            # QH, unit per node (tau, Zstar). QH_unit_lookup
         self.device = torch.device('cpu')
+        self.prep_gpu = None            # prep on the GPU (tensors), the decode runs there; None on the CPU
         self.line_names = None
         self.line_wavelengths_rest = None
         self.wave_grid = None
@@ -621,8 +631,8 @@ class HIIEmulator:
 
         Parameters:
         artifact_stem (str): Path stem to the .pt file(s) containing the trained model artifacts.
-        device (str, optional): Specifies the device for computation ('cpu' or 'cuda'). Defaults to None,
-                                which maps to 'cpu'.
+        device (str, optional): Specifies the device for computation: 'cpu', 'cuda', or 'auto' (the GPU when there
+                                is one, otherwise the CPU). Defaults to None, which maps to 'cpu'.
 
         Returns:
         self: The instance of the class with the loaded model and required metadata.
@@ -650,6 +660,8 @@ class HIIEmulator:
 
         # reading
         fam, ex = load_artifacts(parts)
+        if device == 'auto':
+            device = 'cuda' if torch.cuda.is_available() else 'cpu'
         self.device = torch.device(device or 'cpu')
         ard = ex['ard_num_dims']
         # the experts are families of the artifact without a WIRING entry (no attribute, only the cache);
@@ -702,6 +714,9 @@ class HIIEmulator:
                                          'var_x_hi': as_t(sx['hi']),
                                          'var_x_clip': tuple(float(v) for v in sx['log_clip'])})
 
+        # on the GPU also the decode (PCA, powers of 10, experts, constraints) runs there
+        self.prep_gpu = ({n: prep_to_device(p, self.device) for n, p in self.prep.items()}
+                            if self.device.type == 'cuda' else None)
         # GP trained on (X - x_mean) / x_std, so needed for the correct rescale
         self.x_mean = torch.as_tensor(ex['x_mean'], dtype=torch.float32, device=self.device)
         self.x_std = torch.as_tensor(ex['x_std'], dtype=torch.float32, device=self.device)
@@ -843,7 +858,7 @@ class HIIEmulator:
             return None
         return line_log_scale(self.qh_nodes, self.input_keys, theta_batch)
 
-    def predict_batch(self, theta_batch, with_sigma=True, gp=True):
+    def predict_batch(self, theta_batch, with_sigma=True, gp=True, to_numpy=True):
         """
         Predicts values for a batch of input theta and produces predictions for all families as a
         numpy array on the CPU.
@@ -853,6 +868,8 @@ class HIIEmulator:
         with_sigma (bool): False returns only the means (sigma None), without the predictive variance.
         gp (bool): False returns the mean of the networks alone, the fastest prediction: no correction of the mean
             by the GP of the residual and no sigma (sigma None, as with_sigma=False). Needs an artifact with networks.
+        to_numpy (bool): on the GPU, False leaves the predictions there as float64 tensors, without the copy to the
+                        CPU (for a likelihood computed on the GPU). No effect on the CPU.
 
         Returns:
         dict: A dictionary containing predictions for all families in the dataset. Each key
@@ -874,6 +891,9 @@ class HIIEmulator:
         # weight of the opaque expert; an expert with zero weight on the whole batch is not evaluated
         w = self.regime_w(theta_batch)
         rows = {}                                   # rows evaluated by each expert, when not all
+        # the decode follows the networks and the GP on the GPU; the energy rescaling is only on the CPU
+        on_gpu = self.prep_gpu is not None and not EMUL.ENERGY_RESCALE
+        prep = self.prep_gpu if on_gpu else self.prep
         with torch.no_grad():                       # eval mode on families
             for name in self.cache:
                 if self._skip_expert(name, w):
@@ -883,16 +903,15 @@ class HIIEmulator:
                 if sel is not None:
                     rows[name] = sel
                     th = np.atleast_2d(np.asarray(theta_batch, dtype=float))[sel]
-                    dec[name] = decode(self.prep[name], *fast_predict(self.cache[name], x[torch.as_tensor(sel)],
-                                                                      with_var=with_sigma and gp, gp=gp),
-                                       log_scale=self.log_scale(name, th))
+                    dec[name] = decode(prep[name], *fast_predict(self.cache[name], x[torch.as_tensor(sel)],
+                                    with_var = with_sigma and gp, gp = gp), log_scale=self.log_scale(name, th))
                     continue
-                dec[name] = decode(self.prep[name], *fast_predict(self.cache[name], x, with_var=with_sigma and gp, gp=gp),
-                                   log_scale=self.log_scale(name, theta_batch))
+                dec[name] = decode(prep[name],*fast_predict(self.cache[name], x, with_var=with_sigma and gp, gp=gp),
+                                    log_scale=self.log_scale(name, theta_batch))
         # experts -> trans and lyc, lyc -> cont below 912 A, before the constraints (which act on cont/trans)
         if w is not None:
             fill_expert_rows(dec, rows, len(w))
-            blend_regimes(dec, w, self.wave_grid)
+            blend_regimes(dec, torch.as_tensor(w, device=self.device) if on_gpu else w, self.wave_grid)
         apply_constraints(self.energy_tabs, self.qh_nodes, self.input_keys, theta_batch, dec)
         # continuum below 912 A at the training floor
         zero_lyc_floor(self.wave_grid, dec)
@@ -904,6 +923,9 @@ class HIIEmulator:
             out[key] = out[key][0][:,0]
         # True where the emulated L / H-beta is at the ratio floor of the training (not reliable, flagged)
         out['lines_below_floor'] = lines_below_floor(self.prep['lines'], out['lines_emergent'][0])
+        if on_gpu and to_numpy:
+            cpu = lambda v: None if v is None else v.cpu().numpy()
+            out = {k: tuple(cpu(u) for u in v) if isinstance(v, tuple) else cpu(v) for k, v in out.items()}
         return out
 
 
