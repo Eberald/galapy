@@ -808,7 +808,10 @@ def train_family(Xz, Yz, M, epochs, batch, lr, device, seed=42, test=None, eval_
     best = None   # (rmse_z on select, epoch, model state, likelihood state)
 
     ds = torch.utils.data.TensorDataset(Xt, Yt)
-    loader = torch.utils.data.DataLoader(ds, batch_size=batch, shuffle=True) # mini batch of batch points
+    # mini batch of batch points, each one read with a single indexing: same batches in the same order as with
+    # batch_size=batch, shuffle=True, which collects them point by point and keeps the GPU waiting
+    loader = torch.utils.data.DataLoader(ds, batch_size=None, sampler=torch.utils.data.BatchSampler(
+                                            torch.utils.data.RandomSampler(ds), batch, drop_last=False))
 
     hist, test_hist = [], [] #history
     # rmse_z of a constant predictor (the training mean, i.e. z = 0)
